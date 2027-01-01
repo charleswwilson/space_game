@@ -22,7 +22,7 @@ public partial class Hud : CanvasLayer
     private Label _points = null!;
     private readonly List<(Button b, Func<bool> on, Func<bool> can)> _slots = new();
     private readonly Label[] _enemyFit = new Label[Ships.TypeCount];
-    private Button _go = null!, _again = null!, _quit = null!;
+    private HBoxContainer _choices = null!;
     private int _hintStep;
 
     private static StyleBoxFlat Style(Color fill, Color edge, int pad = 12, int radius = 6)
@@ -69,7 +69,7 @@ public partial class Hud : CanvasLayer
         _root = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
         _root.SetAnchorsPreset(Control.LayoutPreset.FullRect);
         AddChild(_root);
-        Top(); Bottom(); Cover();
+        MapPanels(); Top(); Bottom(); Cover();
     }
 
     private void Top()
@@ -109,6 +109,7 @@ public partial class Hud : CanvasLayer
         _hint = Text("", 16, Palette.Warn);
         _hintBox.AddChild(_hint);
         hold.AddChild(_hintBox);
+        hold.AddChild(_news = Gap(new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore }, 2));
     }
 
     private void Bottom()
@@ -120,9 +121,13 @@ public partial class Hud : CanvasLayer
         _bottom.GrowVertical = Control.GrowDirection.Begin;
         var row = Gap(new HBoxContainer(), 10);
         _bottom.AddChild(row);
+        var where = Gap(new VBoxContainer(), 2);
+        where.AddChild(_hereText = Text("", 15, Palette.You)); where.AddChild(_hereNote = Text("", 13, Palette.Dim));
+        where.CustomMinimumSize = new(104, 0);
+        row.AddChild(_hereBox = where);
         foreach (var t in Order)
         {
-            var c = new Card { Game = Game, Type = t, CustomMinimumSize = new(138, 66) };
+            var c = new Card { Game = Game, Type = t, CustomMinimumSize = new(128, 66) };
             _cards.Add(c); row.AddChild(c);
         }
         row.AddChild(new VSeparator());
@@ -133,7 +138,7 @@ public partial class Hud : CanvasLayer
         void AddOrder(string t, string tip, Action a) { var b = Press(t, a, 14); b.TooltipText = tip; _orderButtons.Add(b); orders.AddChild(b); }
         AddOrder("Attack-move  A", "Travel to a place and fight anything on the way", () => Game.Commander.StartAttackMove());
         AddOrder("Stop  S", "Forget all orders and hold here", () => Game.Commander.Stop());
-        AddOrder("Retreat  R", "Go to your lane and jump away after 5 seconds", () => Game.Commander.Retreat());
+        AddOrder("Retreat  R", "Leave by a lane, after 5 seconds there. On the map, ships go to your nearest other planet", () => Game.Commander.Retreat());
         var groups = Gap(new HBoxContainer(), 4);
         right.AddChild(groups);
         for (int i = 1; i <= 9; i++)
@@ -165,45 +170,60 @@ public partial class Hud : CanvasLayer
         _body.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _body.CustomMinimumSize = new(660, 0);
         v.AddChild(_title); v.AddChild(_body);
-        _help = new GridContainer { Columns = 2 };
+        _help = new GridContainer { Columns = 2 }; // filled by ShowHelp
         _help.AddThemeConstantOverride("h_separation", 26); _help.AddThemeConstantOverride("v_separation", 5);
-        foreach (var (what, how) in new[]
+        v.AddChild(_help);
+        v.AddChild(_fit = Fitting());
+        v.AddChild(_choices = Gap(new HBoxContainer(), 12));
+    }
+
+    private void ShowHelp(bool map)
+    {
+        foreach (var c in _help.GetChildren()) { _help.RemoveChild(c); c.QueueFree(); }
+        var rows = new List<(string, string)>
         {
             ("Select", "Click, or drag a box. Double-click takes all of one type"),
             ("Move, or attack an enemy", "Right-click. Drag while holding it to choose a facing"),
             ("Attack-move", "A, then left-click. Your ships fight anything on the way"),
-            ("Retreat", "R. Ships jump away after 5 seconds at your lane"),
+            ("Retreat", map ? "R. Ships leave by a lane for your nearest other planet" : "R. Ships jump away after 5 seconds at your lane"),
             ("Queue orders", "Hold Shift"),
             ("Save and recall a fleet", "Ctrl + 1 to 9, then 1 to 9"),
             ("Camera", "Screen edge or arrow keys, middle-drag to turn, wheel to zoom"),
             ("Pause, slower, faster", "Space, - and +. You can give orders while paused"),
             ("Menu, full screen, sound", "Esc, F11 and M"),
-        })
+        };
+        if (map)
         {
-            _help.AddChild(Text(what, 15, Palette.Text)); _help.AddChild(Text(how, 15, Palette.Dim));
+            rows.Insert(2, ("Send to another planet", "Right-click the planet"));
+            rows.Insert(3, ("See the whole map, and back", "Tab, or the wheel. There, a click on a planet takes its warships"));
+            rows.Insert(4, ("Upgrades", "U"));
         }
-        v.AddChild(_help);
-        v.AddChild(_fit = Fitting());
-        var row = Gap(new HBoxContainer(), 12);
-        v.AddChild(row);
-        _go = Press("", () => { if (_fit.Visible) Game.Begin(); else if (MenuShown) Game.Continue(); else ShowFit(); }, 18, true);
-        _again = Press("Restart battle", () => Game.NewBattle(false), 18);
-        _quit = Press("Quit", () => GetTree().Quit(), 18);
-        row.AddChild(_go); row.AddChild(_again); row.AddChild(_quit);
+        foreach (var (what, how) in rows) { _help.AddChild(Text(what, 15, Palette.Text)); _help.AddChild(Text(how, 15, Palette.Dim)); }
     }
+
+    /// <summary>Opens a screen over the game. Esc closes it only if closing makes sense.</summary>
+    private void Open(string title, string body, bool help, bool fit, bool canClose, params (string text, Action act)[] choices)
+    {
+        _title.Text = title; _body.Text = body; _body.Visible = body != "";
+        _help.Visible = help; _fit.Visible = fit; CanClose = canClose; _cover.Visible = true;
+        if (help) ShowHelp(Game.Map != null);
+        foreach (var c in _choices.GetChildren()) { _choices.RemoveChild(c); c.QueueFree(); }
+        for (int i = 0; i < choices.Length; i++) _choices.AddChild(Press(choices[i].text, choices[i].act, 18, i == 0));
+    }
+
+    public bool CanClose { get; private set; }
+
+    private void Quit() => GetTree().Quit();
 
     public void ShowStart()
     {
-        _title.Text = "First fleet battle"; _body.Visible = true;
-        _body.Text = "You command the blue fleet. An equal orange fleet, led by the computer, holds the far side of the planet. Destroy it or drive it off.\n\nFlak frigates shred wings, destroyers break flak frigates, bombers break destroyers, and interceptors hunt bombers. Destroyers take 50% more damage from behind.";
-        _go.Text = "Choose upgrades"; _go.Visible = true; _again.Visible = false; _help.Visible = true; _fit.Visible = false; MenuShown = false; _cover.Visible = true;
+        Open("Space Game",
+            "Three planets: start from one home world. Clear the guards from two more planets, colonise them, and build a fleet that can hold all three against raids.\n\nSingle battle: two equal fleets around one planet, with no economy.\n\nFlak frigates shred wings, destroyers break flak frigates, bombers break destroyers, and interceptors hunt bombers. Destroyers take 50% more damage from behind.",
+            true, false, false, ("Three planets", Game.BeginMap), ("Single battle", Game.NewBattle), ("Quit", Quit));
         _hintStep = 0;
     }
 
-    /// <summary>The Esc menu, as opposed to the screens before and after a battle.</summary>
-    public bool MenuShown { get; private set; }
-
-    private static readonly ShipType[] Order = { ShipType.Destroyer, ShipType.Flak, ShipType.Bomber, ShipType.Interceptor };
+    public static readonly ShipType[] Order = { ShipType.Colony, ShipType.Destroyer, ShipType.Flak, ShipType.Bomber, ShipType.Interceptor };
 
     private VBoxContainer Fitting()
     {
@@ -215,14 +235,15 @@ public partial class Hud : CanvasLayer
         foreach (var type in Order)
         {
             var t = type;
+            if (t == ShipType.Colony) continue;
             grid.AddChild(Text(Ships.Of(t).Plural, 17, Palette.Text));
             var guns = Gap(new HBoxContainer(), 4);
             foreach (var g in Enum.GetValues<GunType>())
-                Slot(guns, g == GunType.Cannon ? "Standard" : g.ToString(), () => Game.Fit.Gun(t) == g, () => Fits(l => l.Set(t, g)), () => Game.Fit.Set(t, g));
+                Slot(guns, g == GunType.Cannon ? "Standard" : g.ToString(), () => Game.Fit.Gun(t) == g, () => Can(Game.Fit.Gun(t) == g || g == GunType.Cannon, l => l.Set(t, g)), () => Game.Pick(t, g));
             grid.AddChild(guns);
             var defences = Gap(new HBoxContainer(), 4);
             foreach (var d in Enum.GetValues<DefenceType>())
-                Slot(defences, d == DefenceType.Plain ? "Standard" : d.ToString(), () => Game.Fit.Defence(t) == d, () => Fits(l => l.Set(t, d)), () => Game.Fit.Set(t, d));
+                Slot(defences, d == DefenceType.Plain ? "Standard" : d.ToString(), () => Game.Fit.Defence(t) == d, () => Can(Game.Fit.Defence(t) == d || d == DefenceType.Plain, l => l.Set(t, d)), () => Game.Pick(t, d));
             grid.AddChild(defences);
             grid.AddChild(_enemyFit[(int)t] = Text("", 15, Palette.Enemy));
         }
@@ -244,7 +265,7 @@ public partial class Hud : CanvasLayer
         return v;
     }
 
-    private bool Fits(Func<Loadout, bool> change) => change(Game.Fit.Copy());
+    private bool Can(bool free, Func<Loadout, bool> change) => Game.Map != null ? free || Game.Map.CanUpgrade : change(Game.Fit.Copy());
 
     private void Slot(Container into, string text, Func<bool> on, Func<bool> can, Action pick)
     {
@@ -265,9 +286,10 @@ public partial class Hud : CanvasLayer
             b.AddThemeStyleboxOverride("disabled", Style(new Color(.07f, .1f, .15f, .7f), new Color(Palette.Edge, .15f), 7));
         }
         int left = Loadout.Points - Game.Fit.Spent;
-        _points.Text = left == 0 ? "All upgrade points used. Set a slot back to Standard to free one." : left == 1 ? "1 upgrade point left" : $"{left} upgrade points left";
+        _points.Text = Game.Map != null ? $"You have {Game.Map.Credits:0} credits and {Game.Map.Ore:0} ore." : left == 0 ? "All upgrade points used. Set a slot back to Standard to free one." : left == 1 ? "1 upgrade point left" : $"{left} upgrade points left";
         foreach (var t in Order)
         {
+            if (t == ShipType.Colony) continue;
             var parts = new List<string>();
             if (Game.EnemyFit.Gun(t) != GunType.Cannon) parts.Add(Game.EnemyFit.Gun(t).ToString());
             if (Game.EnemyFit.Defence(t) != DefenceType.Plain) parts.Add(Game.EnemyFit.Defence(t).ToString());
@@ -277,52 +299,57 @@ public partial class Hud : CanvasLayer
 
     public void ShowFit()
     {
-        _title.Text = "Choose your upgrades"; _body.Visible = true;
-        _body.Text = $"Each side has {Loadout.Points} upgrade points, and each upgrade costs one. Your scouts report what the enemy has chosen.";
-        _go.Text = "Begin battle"; _go.Visible = true; _again.Visible = false; _help.Visible = false; _fit.Visible = true; MenuShown = false; _cover.Visible = true;
+        if (Game.Map != null)
+            Open("Upgrades", $"Each upgrade costs {Rules.UpgradeCredits:0} credits and {Rules.UpgradeOre:0} ore. It reaches every ship of that type at once, also those already flying. Going back to Standard is free, but nothing is refunded.",
+                false, true, true, ("Back to the map", Game.Continue));
+        else
+            Open("Choose your upgrades", $"Each side has {Loadout.Points} upgrade points, and each upgrade costs one. Your scouts report what the enemy has chosen.",
+                false, true, false, ("Begin battle", Game.BeginBattle), ("Main menu", Game.ShowStart));
         RefreshFit();
     }
 
-    public void ShowMenu()
-    {
-        _title.Text = "Paused"; _body.Visible = false;
-        _go.Text = "Resume"; _go.Visible = true; _again.Visible = true; _help.Visible = true; _fit.Visible = false; MenuShown = true; _cover.Visible = true;
-    }
+    public void ShowMenu() => Open("Paused", "", true, false, true, ("Resume", Game.Continue),
+        Game.Map != null ? ("Start again", Game.BeginMap) : ("Restart battle", Game.NewBattle), ("Main menu", Game.ShowStart), ("Quit", Quit));
 
     public void ShowEnd(Battle b)
     {
         int Count(int owner, ShipStatus st) { int n = 0; foreach (ref readonly var s in b.All) if (s.Owner == owner && s.Status == st) n++; return n; }
         int Total(int owner) { int n = 0; foreach (ref readonly var s in b.All) if (s.Owner == owner) n++; return n; }
-        _body.Visible = true;
-        _title.Text = b.Winner == 0 ? "Victory" : b.Winner == 1 ? "Defeat" : "Nobody is left";
         string Line(string who, int o) => $"{who}: {Count(o, ShipStatus.Destroyed)} of {Total(o)} lost, {Count(o, ShipStatus.Escaped)} retreated, {Count(o, ShipStatus.Fighting)} still here.";
-        _body.Text = $"The battle lasted {Clock(b.Time)}.\n{Line("Your ships and wings", 0)}\n{Line("Enemy ships and wings", 1)}";
-        _go.Visible = false; _again.Visible = true; _again.Text = "Fight again"; _help.Visible = false; _fit.Visible = false; MenuShown = false; _cover.Visible = true;
+        Open(b.Winner == 0 ? "Victory" : b.Winner == 1 ? "Defeat" : "Nobody is left",
+            $"The battle lasted {Clock(b.Time)}.\n{Line("Your ships and wings", 0)}\n{Line("Enemy ships and wings", 1)}",
+            false, false, false, ("Fight again", Game.NewBattle), ("Main menu", Game.ShowStart), ("Quit", Quit));
     }
 
-    public void HideCover() { _cover.Visible = false; MenuShown = false; _again.Text = "Restart battle"; }
+    public void HideCover() { _cover.Visible = false; CanClose = false; }
     public bool CoverShown => _cover.Visible;
 
     private static string Clock(float t) => $"{(int)t / 60}:{(int)t % 60:00}";
 
     public override void _Process(double delta)
     {
+        if (Game.Places.Count == 0) return;
         var b = Game.Battle;
-        if (b == null) return;
-        _top.Visible = _bottom.Visible = !_cover.Visible && Game.ShowMarks;
-        _clock.Text = Clock(b.Time);
+        bool shown = !_cover.Visible && Game.ShowMarks;
+        _bottom.Visible = shown;
+        // On the map, the two strengths only matter where both sides have ships.
+        _top.Visible = shown && (Game.Map == null || b.Strength(0) > 0 && b.Strength(1) > 0);
+        foreach (var c in _cards) if (c.Type == ShipType.Colony) c.Visible = Game.Map != null;
+        MapUpdate(shown);
+        _clock.Text = Clock(Game.Map?.Time ?? b.Time);
         _state.Text = Game.Paused ? "Paused" : Game.Speed == 1 ? "Normal speed" : $"Speed x{Game.Speed:0.##}";
         _state.AddThemeColorOverride("font_color", Game.Paused ? Palette.Warn : Palette.Dim);
         float you = b.Strength(0), them = b.Strength(1);
         _yourText.Text = $"Your fleet  {you:0}"; _theirText.Text = $"{them:0}  Enemy fleet";
-        _yours.Set(you / 100); _theirs.Set(them / 100);
+        float most = Game.Map == null ? 100 : MathF.Max(40, MathF.Max(you, them));
+        _yours.Set(you / most); _theirs.Set(them / most);
 
         bool any = Game.Commander.Selected.Count > 0;
         foreach (var o in _orderButtons) o.Disabled = !any;
         bool saved = false;
         for (int i = 1; i <= 9; i++)
         {
-            int n = Game.Commander.Groups[i].Count(id => b[id].Active);
+            int n = Game.Commander.GroupSize(i);
             _groupButtons[i].Visible = n > 0;
             _groupButtons[i].Text = $"{i}: {n}";
             saved |= n > 0;
@@ -334,6 +361,7 @@ public partial class Hud : CanvasLayer
         if (_hintStep == 0 && any) _hintStep = 1;
         if (_hintStep == 1 && ordered) _hintStep = 2;
         _hint.Text = Game.Commander.AimingAttack ? "Left-click where to attack. Right-click cancels."
+            : Game.Map != null ? MapHint(Game.Map)
             : _hintStep == 0 ? "Drag a box around your blue ships to select them. Ctrl + A takes them all."
             : _hintStep == 1 ? "Press A, then left-click near the enemy to advance and fight." : "";
         _hintBox.Visible = _hint.Text != "" && !_cover.Visible && Game.ShowMarks;
@@ -392,7 +420,7 @@ public partial class Hud : CanvasLayer
             DrawString(font, new(38, 31), chosen > 0 ? $"{chosen} / {alive}" : $"{alive}", HorizontalAlignment.Left, -1, 20, col);
             DrawString(font, new(9, 51), Ships.Of(Type).Plural, HorizontalAlignment.Left, Size.X - 12, 13, Palette.Dim);
             // The fitted upgrades, as L or P for the gun and A or S for the defence.
-            string fit = (Game.Fit.Gun(Type) == GunType.Cannon ? "" : Game.Fit.Gun(Type).ToString()[..1]) + (Game.Fit.Defence(Type) == DefenceType.Plain ? "" : " " + Game.Fit.Defence(Type).ToString()[..1]);
+            string fit = Type == ShipType.Colony ? "" : (Game.Fit.Gun(Type) == GunType.Cannon ? "" : Game.Fit.Gun(Type).ToString()[..1]) + (Game.Fit.Defence(Type) == DefenceType.Plain ? "" : " " + Game.Fit.Defence(Type).ToString()[..1]);
             DrawString(font, new(Size.X - 42, 31), fit, HorizontalAlignment.Right, 34, 14, Palette.Warn);
             float w = Size.X - 18;
             DrawRect(new Rect2(9, 57, w, 3), new Color(1, 1, 1, .1f));

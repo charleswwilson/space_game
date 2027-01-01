@@ -8,6 +8,11 @@ public enum ShipStatus : byte { Fighting, Destroyed, Escaped }
 
 public struct Ship
 {
+    public int Uid;             // stays with the ship when it moves to another planet
+    public bool Guard;          // holds its planet and takes no part in raids
+    public int LeftBy;          // lane it escaped through
+    public int LeftWith;        // the party it escaped with, or 0
+    public int FreeAt;          // tick from which a lost ship's place may be used again
     public byte Owner;
     public ShipType Type;
     public ShipStatus Status;
@@ -57,10 +62,26 @@ public sealed class Battle
     private const float ChaseDistance = 450;  // beyond weapon range
     private const float LeashDistance = 900;
 
-    public static readonly Vector2[] Gates = { new(-SpaceRadius + 150, 0), new(SpaceRadius - 150, 0) };
+    private static readonly Vector2[] TwoSides = { new(-SpaceRadius + 150, 0), new(SpaceRadius - 150, 0) };
+
+    /// <summary>Where each lane leaves this planet's space.</summary>
+    public Vector2[] Gates { get; init; } = TwoSides;
+    /// <summary>The lane each side takes when it retreats without naming one.</summary>
+    public int[] WayOut { get; init; } = { 0, 1 };
+    /// <summary>On the map a planet's space goes on after a fight, and ships come and go.</summary>
+    public bool Lasting { get; init; }
+
+    public const float RepairDelay = 8;        // seconds without a hit
+    public const float RepairRate = 0.015f;    // of the hull, each second, at a planet of one's own
+    public const float PlanetRepairRate = 0.004f;
+    /// <summary>-1 when nobody has a colony here.</summary>
+    public int PlanetOwner { get; private set; } = -1;
+    public float PlanetHull { get; private set; }
+    public float PlanetMaxHull { get; private set; }
+    public float PlanetSinceHit { get; private set; } = 1000;
 
     private Ship[] _ships = new Ship[64];
-    private readonly List<Order>[] _orders;
+    private List<Order>[] _orders;
     private readonly List<Command> _pending = new();
 
     public int Count { get; private set; }
@@ -81,27 +102,81 @@ public sealed class Battle
             _stats[0, t] = (left ?? new Loadout()).Apply((ShipType)t);
             _stats[1, t] = (right ?? new Loadout()).Apply((ShipType)t);
         }
-        _orders = new List<Order>[1024];
+        _orders = new List<Order>[64];
     }
 
     public ref readonly Ship this[int id] => ref _ships[id];
     public IReadOnlyList<Order> OrdersOf(int id) => _orders[id];
     public static Vector2 Direction(float a) => new(MathF.Cos(a), MathF.Sin(a));
 
-    public int Add(byte owner, ShipType type, Vector2 pos, float heading)
+    public void SetPlanet(int owner, float hull) { PlanetOwner = owner; PlanetHull = PlanetMaxHull = hull; PlanetSinceHit = 1000; }
+
+    /// <summary>Gives a side new upgrades, also on ships already here. New shields start empty.</summary>
+    public void Refit(byte owner, Loadout fit)
     {
-        if (Count == _orders.Length) throw new InvalidOperationException("Too many ships");
-        if (Count == _ships.Length) Array.Resize(ref _ships, _ships.Length * 2);
-        var stats = _stats[owner, (int)type];
-        _ships[Count] = new Ship
+        for (int t = 0; t < Ships.TypeCount; t++) _stats[owner, t] = fit.Apply((ShipType)t);
+        for (int i = 0; i < Count; i++)
         {
+            ref var s = ref _ships[i];
+            if (!s.Active || s.Owner != owner) continue;
+            s.Stats = _stats[owner, (int)s.Type];
+            s.Shield = MathF.Min(s.Shield, s.Stats.Shield);
+        }
+    }
+
+    public void Carry(int id, float hull, float shield) { _ships[id].Hull = hull; _ships[id].Shield = MathF.Min(shield, _ships[id].Stats.Shield); }
+    public void MakeGuard(int id) => _ships[id].Guard = true;
+
+    /// <summary>Takes a ship out of space without a fight, as when a colony ship lands.</summary>
+    public void Remove(int id) => Gone(ref _ships[id], ShipStatus.Escaped);
+
+    private void Gone(ref Ship s, ShipStatus how) { s.Status = how; s.FreeAt = Tick + TicksPerSecond * 5; }
+
+    /// <summary>A place left by a ship that is gone, once nothing refers to it any more.</summary>
+    private int FreePlace()
+    {
+        if (!Lasting) return -1;
+        for (int i = 0; i < Count; i++)
+        {
+            if (_ships[i].Active || Tick < _ships[i].FreeAt) continue;
+            bool used = false;
+            foreach (var shot in Shots) used |= shot.From == i || shot.Target == i;
+            if (used) continue;
+            for (int k = 0; k < Count; k++)
+            {
+                if (_ships[k].Chasing == i) _ships[k].Chasing = -1;
+                if (_ships[k].Aim == i) _ships[k].Aim = -1;
+                _orders[k].RemoveAll(o => o.Kind == OrderKind.Attack && o.Target == i);
+            }
+            _pending.RemoveAll(c => c.Kind == OrderKind.Attack && c.Target == i);
+            return i;
+        }
+        return -1;
+    }
+
+    public int Add(byte owner, ShipType type, Vector2 pos, float heading, int uid = -1)
+    {
+        int id = FreePlace();
+        if (id < 0)
+        {
+            id = Count++;
+            if (id == _ships.Length)
+            {
+                Array.Resize(ref _ships, id * 2);
+                Array.Resize(ref _orders, id * 2);
+            }
+        }
+        var stats = _stats[owner, (int)type];
+        _ships[id] = new Ship
+        {
+            Uid = uid < 0 ? id : uid, LeftBy = -1,
             Owner = owner, Type = type, Pos = pos, PrevPos = pos, Heading = heading, PrevHeading = heading,
             Stats = stats, Hull = stats.Hull, Shield = stats.Shield, SinceHit = 1000, Anchor = pos, AnchorFacing = heading, Chasing = -1, Aim = -1,
-            BreakSide = Count % 2 == 0 ? 1 : -1,
-            Cooldown = Count % 7 * 0.1f, // so a fleet does not fire as one
+            BreakSide = id % 2 == 0 ? 1 : -1,
+            Cooldown = id % 7 * 0.1f, // so a fleet does not fire as one
         };
-        _orders[Count] = new List<Order>();
-        return Count++;
+        _orders[id] = new List<Order>();
+        return id;
     }
 
     public void Submit(Command c) => _pending.Add(c);
@@ -134,8 +209,13 @@ public sealed class Battle
             s.SinceHit += Dt;
             if (s.Shield < s.Stats.Shield && s.SinceHit >= Loadout.ShieldDelay)
                 s.Shield = MathF.Min(s.Stats.Shield, s.Shield + s.Stats.Shield * Loadout.ShieldRecharge * Dt);
+            if (PlanetOwner == s.Owner && s.SinceHit >= RepairDelay && s.Hull < s.Stats.Hull)
+                s.Hull = MathF.Min(s.Stats.Hull, s.Hull + s.Stats.Hull * RepairRate * Dt);
             Think(i);
         }
+        Jump();
+        PlanetSinceHit += Dt;
+        if (PlanetOwner >= 0 && PlanetSinceHit >= RepairDelay) PlanetHull = MathF.Min(PlanetMaxHull, PlanetHull + PlanetMaxHull * PlanetRepairRate * Dt);
         Separate();
         for (int i = 0; i < Count; i++)
             if (_ships[i].Active) Fire(i);
@@ -153,14 +233,18 @@ public sealed class Battle
         if (c.Facing is { } given && !float.IsFinite(given)) return;
         if (c.Kind == OrderKind.Attack && (c.Target < 0 || c.Target >= Count
             || !_ships[c.Target].Active || _ships[c.Target].Owner == c.Player)) return;
+        if (c.Kind == OrderKind.Bombard && (PlanetOwner < 0 || PlanetOwner == c.Player)) return;
+        int gate = c.Target < 0 ? WayOut[c.Player] : c.Target;
+        if (c.Kind == OrderKind.Retreat && gate >= Gates.Length) return;
 
         var ids = new List<int>();
         foreach (int id in c.Ships)
-            if (id >= 0 && id < Count && _ships[id].Active && _ships[id].Owner == c.Player && !ids.Contains(id))
+            if (id >= 0 && id < Count && _ships[id].Active && _ships[id].Owner == c.Player && !ids.Contains(id)
+                && (_ships[id].Stats.Armed || c.Kind is not (OrderKind.Attack or OrderKind.Bombard)))
                 ids.Add(id);
         if (ids.Count == 0) return;
 
-        var order = new Order { Kind = c.Kind, Point = c.Point, Facing = float.NaN, Target = c.Target, SpeedLimit = float.MaxValue };
+        var order = new Order { Kind = c.Kind, Point = c.Point, Facing = float.NaN, Target = c.Target, Party = Math.Max(0, c.Party), SpeedLimit = float.MaxValue };
         Vector2[]? slots = null;
         if (c.Kind is OrderKind.Move or OrderKind.AttackMove)
         {
@@ -178,8 +262,11 @@ public sealed class Battle
         }
         else if (c.Kind == OrderKind.Retreat)
         {
-            order.Point = Gates[c.Player];
-            order.Facing = c.Player == 0 ? MathF.PI : 0;
+            order.Target = gate;
+            order.Point = Gates[gate];
+            order.Facing = MathF.Atan2(order.Point.Y, order.Point.X);
+            // A party also flies to the lane at one speed.
+            if (c.Party > 0) foreach (int id in ids) order.SpeedLimit = MathF.Min(order.SpeedLimit, _ships[id].Stats.MaxSpeed);
             slots = Formation(ids, order.Point, order.Facing);
             // Keep every slot well inside the lane, however large the fleet.
             for (int i = 0; i < slots.Length; i++)
@@ -222,7 +309,7 @@ public sealed class Battle
         var side = new Vector2(-fwd.Y, fwd.X);
         var places = new List<(int index, float across, float back)>();
         float back = 0;
-        foreach (var type in new[] { ShipType.Destroyer, ShipType.Flak, ShipType.Bomber, ShipType.Interceptor })
+        foreach (var type in new[] { ShipType.Destroyer, ShipType.Flak, ShipType.Colony, ShipType.Bomber, ShipType.Interceptor })
         {
             var members = new List<int>();
             for (int i = 0; i < ids.Count; i++) if (_ships[ids[i]].Type == type) members.Add(i);
@@ -263,7 +350,8 @@ public sealed class Battle
         var queue = _orders[id];
         var st = s.Stats;
 
-        while (queue.Count > 0 && queue[0].Kind == OrderKind.Attack && !_ships[queue[0].Target].Active)
+        while (queue.Count > 0 && (queue[0].Kind == OrderKind.Attack && !_ships[queue[0].Target].Active
+            || queue[0].Kind == OrderKind.Bombard && (PlanetOwner < 0 || PlanetOwner == s.Owner)))
             FinishOrder(ref s, queue);
 
         if (queue.Count == 0)
@@ -288,21 +376,46 @@ public sealed class Battle
             case OrderKind.Move:
                 if (Travel(ref s, st, o.Point, o.Facing, o.SpeedLimit)) FinishOrder(ref s, queue);
                 break;
+            case OrderKind.Bombard:
+                Bombard(ref s, st);
+                break;
             case OrderKind.Retreat:
-                Travel(ref s, st, o.Point, o.Facing, st.MaxSpeed);
-                if (Vector2.Distance(s.Pos, Gates[s.Owner]) < GateRadius)
+                Travel(ref s, st, o.Point, o.Facing, o.SpeedLimit);
+                if (Vector2.Distance(s.Pos, Gates[o.Target]) < GateRadius)
                 {
                     if (s.JumpCharge == 0) Events.Add(new(BattleEventKind.JumpStarted, id, -1, s.Pos, s.Pos, 0));
-                    s.JumpCharge += Dt;
-                    if (s.JumpCharge >= JumpSeconds)
-                    {
-                        s.Status = ShipStatus.Escaped;
-                        Events.Add(new(BattleEventKind.Jumped, id, -1, s.Pos, s.Pos, 0));
-                    }
+                    s.JumpCharge = MathF.Min(JumpSeconds, s.JumpCharge + Dt);
                 }
                 else s.JumpCharge = 0;
                 break;
         }
+    }
+
+    /// <summary>Runs after every ship has moved, so that a whole party leaves in the same step.</summary>
+    private void Jump()
+    {
+        for (int i = 0; i < Count; i++)
+        {
+            ref var s = ref _ships[i];
+            if (!s.Active || s.JumpCharge < JumpSeconds || _orders[i].Count == 0 || _orders[i][0].Kind != OrderKind.Retreat) continue;
+            var o = _orders[i][0];
+            if (o.Party > 0 && !PartyReady(o.Party, s.Owner)) continue;
+            Gone(ref s, ShipStatus.Escaped);
+            s.LeftBy = o.Target;
+            s.LeftWith = o.Party;
+            Events.Add(new(BattleEventKind.Jumped, i, -1, s.Pos, s.Pos, 0));
+        }
+    }
+
+    /// <summary>True when every ship of the party is charged, or has already gone.</summary>
+    private bool PartyReady(int party, byte owner)
+    {
+        for (int i = 0; i < Count; i++)
+        {
+            if (!_ships[i].Active || _ships[i].Owner != owner || _ships[i].JumpCharge >= JumpSeconds) continue;
+            foreach (var o in _orders[i]) if (o.Party == party) return false;
+        }
+        return true;
     }
 
     private static void FinishOrder(ref Ship s, List<Order> queue)
@@ -339,6 +452,20 @@ public sealed class Battle
         ref var e = ref _ships[target];
         float near = 1 / (1 + Vector2.Distance(e.Pos, s.Pos) / (st.Range + 150));
         return st.Against(e.Stats.Class) * near * (1.3f - 0.3f * e.Hull / e.Stats.Hull);
+    }
+
+    private static void Bombard(ref Ship s, ShipStats st)
+    {
+        float dist = s.Pos.Length();
+        if (!st.IsWing) { Steer(ref s, st, Vector2.Zero, dist > PlanetRadius + st.Range * 0.8f ? st.MaxSpeed : 0); return; }
+        if (s.BreakTime > 0)
+        {
+            s.BreakTime -= Dt;
+            Steer(ref s, st, KeepInside(s.Pos + Direction(s.Heading + s.BreakSide * 0.8f) * 200), st.MaxSpeed);
+            return;
+        }
+        if (dist < PlanetRadius + 100) { s.BreakTime = 1.8f; s.BreakSide = -s.BreakSide; }
+        Steer(ref s, st, Vector2.Zero, st.MaxSpeed);
     }
 
     private void Engage(ref Ship s, ShipStats st, int target)
@@ -514,13 +641,30 @@ public sealed class Battle
             }
         }
         s.Aim = aim;
-        if (aim < 0) { s.Cooldown = 0; return; }
+        if (aim < 0)
+        {
+            s.Cooldown = 0;
+            if (_orders[id].Count > 0 && _orders[id][0].Kind == OrderKind.Bombard && PlanetOwner >= 0) FireOnPlanet(id, ref s, st);
+            return;
+        }
 
         s.Cooldown += st.Cooldown;
         var at = _ships[aim].Pos;
         float time = MathF.Max(Dt, Vector2.Distance(s.Pos, at) / st.ShotSpeed);
         Shots.Add(new Shot { From = id, Target = aim, Weapon = s.Type, Start = s.Pos, Damage = st.ShotDamage, Duration = time });
         Events.Add(new(BattleEventKind.Fired, id, aim, s.Pos, at, 0));
+    }
+
+    private void FireOnPlanet(int id, ref Ship s, ShipStats st)
+    {
+        float dist = s.Pos.Length();
+        if (dist - PlanetRadius > st.Range) return;
+        if (MathF.Abs(AngleBetween(s.Heading, MathF.Atan2(-s.Pos.Y, -s.Pos.X))) > st.HalfArcDegrees * MathF.PI / 180) return;
+        s.Cooldown += st.Cooldown;
+        float damage = st.ShotDamage * st.VsPlanet;
+        PlanetHull = MathF.Max(0, PlanetHull - damage);
+        PlanetSinceHit = 0;
+        Events.Add(new(BattleEventKind.PlanetHit, id, -1, s.Pos, s.Pos / dist * PlanetRadius, damage));
     }
 
     private void MoveShots()
@@ -563,12 +707,13 @@ public sealed class Battle
         Events.Add(new(BattleEventKind.Hit, shot.Target, shot.From, shot.Start, e.Pos, damage));
         if (e.Hull > 0) return;
         e.Hull = 0;
-        e.Status = ShipStatus.Destroyed;
+        Gone(ref e, ShipStatus.Destroyed);
         Events.Add(new(BattleEventKind.Destroyed, shot.Target, shot.From, shot.Start, e.Pos, 0));
     }
 
     private void CheckWinner()
     {
+        if (Lasting) return;
         bool a = false, b = false;
         for (int i = 0; i < Count; i++)
             if (_ships[i].Active) { if (_ships[i].Owner == 0) a = true; else b = true; }
@@ -592,7 +737,7 @@ public sealed class Battle
     {
         float sum = 0;
         for (int i = 0; i < Count; i++)
-            if (_ships[i].Owner == owner && _ships[i].Active)
+            if (_ships[i].Owner == owner && _ships[i].Active && _ships[i].Stats.Armed)
                 sum += _ships[i].Stats.Supply * _ships[i].Hull / _ships[i].Stats.Hull;
         return sum;
     }
@@ -602,7 +747,7 @@ public sealed class Battle
     {
         ulong h = 14695981039346656037;
         void Mix(int v) { h = (h ^ (uint)v) * 1099511628211; }
-        Mix(Tick);
+        Mix(Tick); Mix(PlanetOwner); Mix(BitConverter.SingleToInt32Bits(PlanetHull));
         for (int i = 0; i < Count; i++)
         {
             ref var s = ref _ships[i];

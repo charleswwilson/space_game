@@ -1,7 +1,8 @@
 using System.Numerics;
 using SpaceGame.Sim;
 
-// Plain checks for the battle rules. Run with: dotnet run --project Tests
+// Plain checks for the rules. Run with: dotnet run --project Tests [-- battle | map]
+if (args.Contains("map")) return MapTests.Run();
 int failed = 0;
 void Check(string name, bool ok, string detail = "")
 {
@@ -190,5 +191,6 @@ foreach (var (win, lose) in new[] {
     double ms = clock.Elapsed.TotalMilliseconds / b.Tick;
     Check("208 ships run well inside real time", ms < 10, $"{ms:0.00} ms a step, 50 ms allowed");
 }
+if (!args.Contains("battle")) failed += MapTests.Run();
 Console.WriteLine(failed == 0 ? "All checks passed" : $"{failed} checks failed");
 return failed;

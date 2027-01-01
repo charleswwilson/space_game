@@ -1,4 +1,11 @@
 shader_type spatial;
+uniform vec3 sea_deep : source_color = vec3(0.1, 0.25, 0.4);
+uniform vec3 sea_shallow : source_color = vec3(0.15, 0.41, 0.53);
+uniform vec3 ground_low : source_color = vec3(0.4, 0.42, 0.29);
+uniform vec3 ground_high : source_color = vec3(0.6, 0.53, 0.42);
+uniform vec3 ice : source_color = vec3(0.88, 0.92, 0.95);
+uniform vec3 rim : source_color = vec3(0.35, 0.58, 0.8);
+uniform float clouds = 0.75;
 varying vec3 p;
 float hash(vec3 v) { v = fract(v * 0.3183099 + 0.1); v *= 17.0; return fract(v.x * v.y * v.z * (v.x + v.y + v.z)); }
 float noise(vec3 x) {
@@ -12,13 +19,13 @@ void vertex() { p = normalize(VERTEX); }
 void fragment() {
 	float h = fbm(p * 2.6 + fbm(p * 5.0) * 0.6);
 	float land = smoothstep(0.55, 0.59, h);
-	vec3 sea = mix(vec3(0.01, 0.05, 0.13), vec3(0.02, 0.14, 0.24), smoothstep(0.35, 0.56, h));
-	vec3 ground = mix(vec3(0.13, 0.15, 0.07), vec3(0.32, 0.24, 0.15), smoothstep(0.58, 0.75, h));
+	vec3 sea = mix(sea_deep, sea_shallow, smoothstep(0.35, 0.56, h));
+	vec3 ground = mix(ground_low, ground_high, smoothstep(0.58, 0.75, h));
 	vec3 col = mix(sea, ground, land);
-	col = mix(col, vec3(0.75, 0.82, 0.88), smoothstep(0.97, 1.02, abs(p.y) + h * 0.12));
+	col = mix(col, ice, smoothstep(0.97, 1.02, abs(p.y) + h * 0.12));
 	float cloud = smoothstep(0.52, 0.75, fbm(p * vec3(3.0, 5.0, 3.0) + vec3(TIME * 0.006, 0.0, 3.0)));
-	ALBEDO = mix(col, vec3(0.6), cloud * 0.75);
+	ALBEDO = mix(col, vec3(0.6), cloud * clouds);
 	ROUGHNESS = mix(0.45, 0.95, max(land, cloud));
-	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
-	EMISSION = vec3(0.1, 0.3, 0.6) * rim * 0.5;
+	float edge = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	EMISSION = rim * edge * 0.5;
 }

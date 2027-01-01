@@ -27,16 +27,14 @@ public partial class FleetView : Node3D
         }
     }
 
-    public void Bind(Battle b)
+    /// <summary>Makes room for every ship now in the battle.</summary>
+    public void Fit(Battle b)
     {
-        _bank = new float[b.Count];
-        _flash = new float[b.Count];
-        for (int t = 0; t < _batches.Length; t++)
-        {
-            int n = 0;
-            foreach (ref readonly var s in b.All) if ((int)s.Type == t) n += s.Stats.IsWing ? CraftPerWing : 1;
-            _batches[t].InstanceCount = n;
-        }
+        if (_bank.Length < b.Count) { Array.Resize(ref _bank, b.Count + 32); Array.Resize(ref _flash, b.Count + 32); }
+        Span<int> n = stackalloc int[Ships.TypeCount];
+        foreach (ref readonly var s in b.All) if (s.Active) n[(int)s.Type] += s.Stats.IsWing ? CraftPerWing : 1;
+        // Draw writes every ship again each frame, so growing a batch loses nothing.
+        for (int t = 0; t < _batches.Length; t++) if (_batches[t].InstanceCount < n[t]) _batches[t].InstanceCount = n[t] + 20;
     }
 
     public void Flash(int ship) => _flash[ship] = 1;
@@ -67,6 +65,7 @@ public partial class FleetView : Node3D
 
     public void Draw(Battle b, float alpha, float time, float delta)
     {
+        Fit(b);
         Span<int> used = stackalloc int[Ships.TypeCount];
         for (int i = 0; i < b.Count; i++)
         {

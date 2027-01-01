@@ -18,6 +18,7 @@ public partial class Effects : Node3D
     private readonly Random _r = new();
     private float _trailClock;
     private readonly System.Collections.Generic.List<(int from, int to, float life)> _beams = new();
+    private readonly System.Collections.Generic.List<(int from, Vector3 to, float life)> _salvos = new(); // at the planet
     private const float BeamLife = .16f;
 
     public override void _Ready()
@@ -34,7 +35,7 @@ public partial class Effects : Node3D
         return m;
     }
 
-    public void Clear() { _count = 0; _beams.Clear(); }
+    public void Clear() { _count = 0; _beams.Clear(); _salvos.Clear(); }
 
     private float Rand(float a, float b) => a + (b - a) * _r.NextSingle();
     private Vector3 RandDir() => new Vector3(Rand(-1, 1), Rand(-1, 1), Rand(-1, 1)).Normalized();
@@ -79,7 +80,7 @@ public partial class Effects : Node3D
                 else Emit(spot, Vector3.Zero, new Color(1, .9f, .6f), .12f, 8);
                 break;
             case BattleEventKind.Destroyed:
-                float k = ship.Type switch { ShipType.Destroyer => 1.5f, ShipType.Flak => 1, _ => .55f };
+                float k = ship.Type switch { ShipType.Destroyer => 1.5f, ShipType.Flak or ShipType.Colony => 1, _ => .55f };
                 Emit(at, Vector3.Zero, new Color(1, .95f, .85f), .35f, 130 * k, 160 * k);
                 Emit(at, Vector3.Zero, new Color(1, .5f, .2f, .7f), 1.3f, 70 * k, 120 * k);
                 for (int i = 0; i < 46 * k; i++)
@@ -89,6 +90,12 @@ public partial class Effects : Node3D
                     float a = i / (36 * k) * Mathf.Tau;
                     Emit(at, new Vector3(MathF.Cos(a), 0, MathF.Sin(a)) * 190 * k, new Color(.6f, .75f, 1, .5f), .6f, 14 * k);
                 }
+                break;
+            case BattleEventKind.PlanetHit:
+                var ground = new Vector3(e.To.X, Rand(-40, 60), e.To.Y).Normalized() * Battle.PlanetRadius;
+                _salvos.Add((e.Ship, ground, BeamLife));
+                Emit(ground, Vector3.Zero, new Color(1, .6f, .3f, .8f), .5f, 24, 70);
+                for (int i = 0; i < 4; i++) Emit(ground, ground.Normalized() * Rand(20, 60) + RandDir() * 30, new Color(1, .55f, .25f), Rand(.3f, .8f), 7);
                 break;
             case BattleEventKind.Jumped:
                 var d = new Vector3(ship.Forward.X, 0, ship.Forward.Y);
@@ -130,6 +137,17 @@ public partial class Effects : Node3D
             }
             life -= delta;
             if (life <= 0) _beams.RemoveAt(i); else _beams[i] = (shooter, hit, life);
+        }
+        for (int i = _salvos.Count - 1; i >= 0; i--)
+        {
+            var (shooter, z, life) = _salvos[i];
+            var a = FleetView.PositionOf(in b[shooter], alpha) + Vector3.Up * 4;
+            float length = a.DistanceTo(z);
+            if (n < MaxBolts && length > 1)
+                Write(_boltBuffer, n++, Basis.LookingAt((z - a) / length, Vector3.Up).ScaledLocal(new(1.6f, 1.6f, length)), (a + z) / 2,
+                    new Color(Palette.Team(b[shooter].Owner).Lerp(Colors.White, .25f), life / BeamLife));
+            life -= delta;
+            if (life <= 0) _salvos.RemoveAt(i); else _salvos[i] = (shooter, z, life);
         }
         foreach (var s in b.Shots)
         {

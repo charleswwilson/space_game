@@ -107,6 +107,16 @@ public static class ShipMeshes
                 b.Box(new(0, 5.2f, 9), new(5, 3.4f, 8), TeamPanel);
                 b.Box(new(3.4f, 0, 22.5f), new(4, 3.6f, 2), Solid(Dark), 1).Box(new(-3.4f, 0, 22.5f), new(4, 3.6f, 2), Solid(Dark), 1);
                 break;
+            case ShipType.Colony:
+                b.Body(0, Solid(Light), 0, (-34, 3, 3, 0), (-28, 8, 7, 0), (-10, 9, 8, 0), (-6, 5, 4, 0));
+                b.Body(0, Solid(Hull), 0, (-6, 4, 3.5f, 0), (24, 4, 3.5f, 0), (30, 7, 5, 0), (36, 6, 4, 0));
+                foreach (int m in new[] { 1, -1 })
+                {
+                    b.Body(13 * m, Solid(Light), 0, (-4, 2, 2, 0), (0, 5.5f, 5.5f, 0), (16, 5.5f, 5.5f, 0), (20, 2, 2, 0));
+                    b.Box(new(7 * m, 0, 8), new(6, 1.6f, 3), Solid(Dark)).Box(new(13 * m, 5.6f, 8), new(5, 1, 12), TeamPanel);
+                }
+                b.Box(new(0, 7.6f, -19), new(7, 1.4f, 12), TeamPanel).Box(new(0, 0, 37.5f), new(8, 5, 2.5f), Solid(Dark), 1);
+                break;
             case ShipType.Bomber:
                 b.Body(0, Solid(Hull), 0, (-9, .8f, .7f, 0), (-5, 2, 1.5f, 0), (5, 2.3f, 1.7f, 0), (8, 1.4f, 1, 0));
                 b.Fins(new(2, 0, -3), new(9.5f, -.6f, 1), new(9.5f, -.6f, 5), new(2, 0, 6), .45f, TeamPanel);

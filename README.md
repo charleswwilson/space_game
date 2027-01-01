@@ -1,7 +1,8 @@
 # Space Game
 
-A real-time space strategy game made with Godot 4.8 and C#. So far it holds one
-fleet battle around one planet, against a computer opponent.
+A real-time space strategy game made with Godot 4.8 and C#. So far it holds
+two things: a three-planet match with lanes, colonies, income, shipbuilding and
+enemy raids, and a single fleet battle against a computer opponent.
 
 ## Open and run
 
@@ -12,6 +13,9 @@ fleet battle around one planet, against a computer opponent.
 
 - `Sim/`: the rules. Plain C# that knows nothing about Godot. It moves in fixed steps of 1/20 second and changes only through commands, so it can later run on a server for online play.
   - `ShipStats.cs`: every number that balances the ships.
+  - `Battle.cs`: the space around one planet: movement, weapons, lanes out, bombardment.
+  - `Galaxy.cs`: the map: planets, lanes, income, shipyard, colonies and raids. Its numbers are in `Rules` at the top.
+  - `EmpireComputer.cs`: plays the player's side of the map in tests.
   - `Loadout.cs`: the upgrades (guns, armor, shields) and their numbers.
   - `ComputerPlayer.cs`: the opponent. It sends the same commands as the player.
 - `Game/`: camera, controls, drawing, sound and menus. It reads the battle and sends commands.
@@ -20,9 +24,12 @@ fleet battle around one planet, against a computer opponent.
 ## Check
 
     dotnet run --project Tests -c Release
-    godot --path . -- --selftest
+    dotnet build SpaceGame.csproj
+    godot --headless --path . --fixed-fps 30 -- --selftest
 
-The second plays the real game with made-up mouse and key presses.
+The last plays the real game with made-up mouse and key presses. Leave out
+`--headless` and add `--shots=folder` to save pictures. Add `--only=battle`, `map`
+or `raid` for one part, and `--quick` on a computer without a graphics card.
 
 ## Make the Windows version
 

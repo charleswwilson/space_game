@@ -8,12 +8,13 @@ public enum DefenceType : byte { Plain, Armor, Shields }
 
 /// <summary>
 /// The upgrades one side brings: a gun and a defence for each ship type. Anything
-/// but the standard fit costs a point. When the game has research, researching an
-/// upgrade should fill in the same slots.
+/// but the standard fit costs a point. On the map there is no limit: upgrades are
+/// bought instead, and research should later fill in the same slots.
 /// </summary>
 public sealed class Loadout
 {
     public const int Points = 5;
+    public int Limit { get; init; } = Points;
 
     public const float LaserRange = 1.25f, LaserVsShield = 1.5f, LaserVsArmor = 0.8f;
     public const float PlasmaDamage = 1.15f, PlasmaVsShield = 0.8f, PlasmaVsArmor = 1.4f;
@@ -35,16 +36,17 @@ public sealed class Loadout
 
     private bool Change<T>(T[] slots, ShipType t, T value) where T : struct, Enum
     {
+        if ((int)t >= Ships.WarshipTypes) return false;
         var old = slots[(int)t];
         slots[(int)t] = value;
-        if (Spent <= Points) return true;
+        if (Spent <= Limit) return true;
         slots[(int)t] = old;
         return false;
     }
 
     public Loadout Copy()
     {
-        var c = new Loadout();
+        var c = new Loadout { Limit = Limit };
         _guns.CopyTo(c._guns, 0);
         _defences.CopyTo(c._defences, 0);
         return c;
@@ -78,10 +80,20 @@ public sealed class Loadout
         var l = new Loadout();
         while (l.Spent < Points)
         {
-            var t = (ShipType)r.Next(Ships.TypeCount);
+            var t = (ShipType)r.Next(Ships.WarshipTypes);
             if (r.Next(2) == 0) { if (l.Gun(t) == GunType.Cannon) l.Set(t, (GunType)r.Next(1, 3)); }
             else if (l.Defence(t) == DefenceType.Plain) l.Set(t, (DefenceType)r.Next(1, 3));
         }
         return l;
+    }
+
+    /// <summary>Fills one standard slot at random, if any is left.</summary>
+    public void AddRandom(Random r)
+    {
+        var open = Enumerable.Range(0, Ships.WarshipTypes * 2)
+            .Where(i => i % 2 == 0 ? _guns[i / 2] == GunType.Cannon : _defences[i / 2] == DefenceType.Plain).ToArray();
+        if (open.Length == 0) return;
+        int slot = open[r.Next(open.Length)];
+        if (slot % 2 == 0) Set((ShipType)(slot / 2), (GunType)r.Next(1, 3)); else Set((ShipType)(slot / 2), (DefenceType)r.Next(1, 3));
     }
 }

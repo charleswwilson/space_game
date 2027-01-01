@@ -9,18 +9,34 @@ namespace SpaceGame;
 
 /// <summary>
 /// Plays the game with made-up mouse and key presses and checks what happens.
-/// Run with: godot --path . -- --selftest [--shots=folder]
+/// Run with: godot --path . -- --selftest [--only=battle|map|raid] [--quick] [--shots=folder]
 /// </summary>
 public partial class SelfTest : Node
 {
     public Main Game = null!;
     private string? _shots;
     private int _failed;
+    /// <summary>Draws coarsely except in screenshots, for computers without a graphics card.</summary>
+    private bool _quick;
+    private void Draw(bool well)
+    {
+        GetViewport().Scaling3DScale = well ? 1 : .1f;
+        GetViewport().Disable3D = _quick && !well;
+        GetViewport().Msaa3D = well ? Viewport.Msaa.Msaa4X : Viewport.Msaa.Disabled;
+    }
 
     public override async void _Ready()
     {
         _shots = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--shots="))?[8..];
-        try { await Run(); }
+        string only = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--only="))?[7..] ?? "";
+        _quick = OS.GetCmdlineUserArgs().Contains("--quick");
+        Draw(!_quick);
+        try
+        {
+            if (only is "" or "battle") await Run();
+            if (only is "" or "map") await RunMap();
+            if (only is "" or "raid") await RunRaid();
+        }
         catch (Exception e) { GD.Print("FAIL crashed: " + e); _failed++; }
         GD.Print(_failed == 0 ? "SELFTEST PASSED" : $"SELFTEST FAILED {_failed}");
         GetTree().Quit(_failed == 0 ? 0 : 1);
@@ -30,17 +46,19 @@ public partial class SelfTest : Node
     private async Task Frames(int n = 2) { for (int i = 0; i < n; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame); }
     private async Task Until(Func<bool> done, int most = 4000)
     {
-        GetViewport().Scaling3DScale = .25f; // nobody is looking, so draw less
+        Draw(false); // nobody is looking
         for (int i = 0; i < most && !done(); i++) await Frames(1);
-        GetViewport().Scaling3DScale = 1;
+        Draw(!_quick);
     }
 
     private async Task Shot(string name)
     {
         if (_shots == null) return;
-        await Frames(2);
+        Draw(true);
+        await Frames(4);
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         GetViewport().GetTexture().GetImage().SavePng($"{_shots}/{name}.png");
+        Draw(!_quick);
     }
 
     private async Task Key_(Key k, bool ctrl = false, bool shift = false)
@@ -70,7 +88,7 @@ public partial class SelfTest : Node
         await Frames();
     }
 
-    private Vector2 OnScreen(int id) => Game.Cam.UnprojectPosition(FleetView.PositionOf(Game.Battle[id], Game.Alpha));
+    private Vector2 OnScreen(int id) => Game.Cam.UnprojectPosition(Game.At(Game.Here, Game.Battle[id]));
     private static IEnumerable<Node> Everything(Node n) { yield return n; foreach (var c in n.GetChildren()) foreach (var d in Everything(c)) yield return d; }
     private Button Find(string text) => Everything(Game.Hud).OfType<Button>().First(b => b.Text.StartsWith(text) && b.IsVisibleInTree());
 
@@ -83,7 +101,7 @@ public partial class SelfTest : Node
         int before = Game.Battle.Tick;
         await Frames(10);
         Check("nothing moves before the battle", Game.Battle.Tick == before);
-        var next = Find("Choose upgrades").GetGlobalRect().GetCenter();
+        var next = Find("Single battle").GetGlobalRect().GetCenter();
         await Mouse(next, next, MouseButton.Left);
         // The first "Armor" button belongs to the first row, destroyers; "Laser" likewise.
         Game.Fit.Set(ShipType.Bomber, DefenceType.Plain);
@@ -190,6 +208,130 @@ public partial class SelfTest : Node
         Check("and a new battle begins", Game.Playing && Game.Battle.Time < 5);
     }
 
+    private async Task Click(string text) { var at = Find(text).GetGlobalRect().GetCenter(); await Mouse(at, at, MouseButton.Left); }
+    private async Task ClickAt(Vector2 at, MouseButton b = MouseButton.Left) => await Mouse(at, at, b);
+    private Vector2 PlanetOnScreen(int i) => Game.Cam.UnprojectPosition(Game.Places[i].Offset);
+    private async Task SpeedUp() { for (int i = 0; i < 4; i++) await Key_(Key.Equal); }
+
+    private async Task RunMap()
+    {
+        var c = Game.Commander;
+        Game.Cam.EdgePan = false;
+        Game.ShowStart();
+        await Frames(4);
+        await Shot("m1-start");
+        await Click("Three planets");
+        var g = Game.Map!;
+        await Frames(40);
+        Check("the map begins at the home world", Game.Playing && Game.Here == 0 && g.Winner < 0);
+        await Shot("m2-home");
+
+        float money = g.Credits;
+        var yard = Everything(Game.Hud).OfType<Button>().Where(b => b.IsVisibleInTree() && b.CustomMinimumSize.Y == 46).ToList();
+        await ClickAt(yard[0].GetGlobalRect().GetCenter());
+        await Frames(6);
+        Check("a click in the shipyard orders a colony ship", g.Planets[0].Queue.Count == 1 && g.Planets[0].Queue[0].Type == ShipType.Colony && g.Credits < money - 250);
+
+        await Key_(Key.Tab);
+        await Frames(50);
+        Check("Tab shows the whole map", Game.FarOut);
+        await ClickAt(PlanetOnScreen(0));
+        Check("there, a click on a planet takes its fleet", c.Selected.Count == 5, $"{c.Selected.Count}");
+        await Key_(Key.Key1, ctrl: true);
+        await Shot("m3-map");
+        await ClickAt(PlanetOnScreen(1), MouseButton.Right);
+        await Frames(6);
+        Check("right-click on another planet sends the fleet by its lane", Enumerable.Range(0, 5).All(i => Game.Battle.OrdersOf(i).Count == 1 && Game.Battle.OrdersOf(i)[0].Kind == OrderKind.Retreat));
+        await ClickAt(Game.Cam.UnprojectPosition(new Vector3(400, 0, 3800)), MouseButton.Right);
+        await Shot("m4-nolane");
+        await SpeedUp();
+        await Until(() => g.Travelling.Count > 0);
+        Check("the fleet leaves together", g.Travelling.Count == 1 && g.Travelling[0].Ships.Count == 5 && c.GroupSize(1) == 5, $"{g.Travelling.Count} groups");
+        await Frames(20);
+        await Shot("m5-lane");
+        await Until(() => g.Planets[1].Ships(0) > 0);
+        await Key_(Key.Key1);
+        Check("a saved fleet is found again after its jump", Game.Here == 1 && c.Selected.Count == 5);
+        await Key_(Key.Tab);
+        await Frames(60);
+        Check("Tab goes back to the fleet's planet", !Game.FarOut && Game.Nearest(Game.Cam.Focus) == 1);
+        await Shot("m6-cinder");
+
+        // Zooming with the wheel goes from one planet to the whole map without a break.
+        int guard = Enumerable.Range(0, Game.Battle.Count).First(i => Game.Battle[i].Active && Game.Battle[i].Owner == 1);
+        await ClickAt(OnScreen(guard), MouseButton.Right);
+        await Frames(4);
+        Check("orders work at another planet", c.Selected.All(i => Game.Battle.OrdersOf(i).Count == 1 && Game.Battle.OrdersOf(i)[0].Kind == OrderKind.Attack));
+        await Until(() => g.Planets[1].Battle.Shots.Count > 3);
+        await Look(900);
+        await Shot("m7-fight");
+        await Until(() => g.Planets[1].Ships(1) == 0 || g.Planets[1].Ships(0) == 0);
+        Check("the guards are beaten", g.Planets[1].Ships(0) > 0, $"{g.Planets[1].Ships(0)} of 5 left");
+
+        int ship = Enumerable.Range(0, g.Planets[0].Battle.Count).First(i => g.Planets[0].Battle[i] is { Active: true, Type: ShipType.Colony });
+        await ClickAt(new Vector2(150, 190)); // Haven in the empire list
+        await Frames(60);
+        Check("the empire list takes the camera to a planet", Game.Nearest(Game.Cam.Focus) == 0 && Game.Cam.Distance < 3200);
+        await ClickAt(Game.Cam.UnprojectPosition(Game.At(0, g.Planets[0].Battle[ship])));
+        Check("a click takes a ship at another planet than the last", Game.Here == 0 && c.Selected.SetEquals(new[] { ship }));
+        Game.Cam.JumpTo(Game.Places[0].Offset, 300, true);
+        Game.Cam.JumpTo(Game.At(0, g.Planets[0].Battle[ship]), 260, true);
+        await Frames(3);
+        await Shot("m8-colony-ship");
+        await Key_(Key.Tab);
+        await Frames(50);
+        await ClickAt(PlanetOnScreen(1), MouseButton.Right);
+        await Until(() => g.Planets[1].Owner == 0, 6000);
+        Check("the colony ship lands and the planet is taken", g.Planets[1].Owner == 0, $"at {g.Time:0}s");
+
+        await Key_(Key.U);
+        Check("U opens the upgrades and stops time", !Game.Playing);
+        if (!g.CanUpgrade) { await Key_(Key.Escape); await Until(() => g.CanUpgrade); await Key_(Key.U); }
+        await Click("Laser");
+        Check("an upgrade is bought", g.Fits[0].Gun(ShipType.Destroyer) == GunType.Laser);
+        await Shot("m9-upgrades");
+        await Click("Back to the map");
+        Check("and the map goes on", Game.Playing);
+        await Until(() => g.Credits > 320);
+        await Click("Develop");
+        await Frames(6);
+        Check("Develop improves a planet", g.Planets[0].Developed);
+
+        await Key_(Key.Escape);
+        await Shot("m13-menu");
+        await Click("Main menu");
+        await Click("Single battle");
+        Check("the single battle is still there", Game.Map == null && !Game.Playing);
+    }
+
+    /// <summary>The computer plays both sides, to see a raid and the end of a match.</summary>
+    private async Task RunRaid()
+    {
+        var c = Game.Commander;
+        Game.Cam.EdgePan = false;
+        Game.BeginMap();
+        var g = Game.Map!;
+        await Frames(4);
+        await SpeedUp();
+        Game.AutoPlay = true;
+        c.SelectPlanet(-1);
+        await Until(() => g.Travelling.Any(f => f.From < 0), 9000);
+        Game.Overview(true);
+        await Frames(20);
+        await Shot("m10-raid");
+        int hit = g.Travelling.FirstOrDefault(f => f.From < 0)?.To ?? 1;
+        await Until(() => g.Planets[hit].Battle.PlanetHull < g.Planets[hit].Battle.PlanetMaxHull * .97f || g.Planets[hit].Ships(0) > 2 && g.Planets[hit].Ships(1) > 2, 4000);
+        Game.Visit(hit);
+        await Frames(40);
+        await Shot("m11-defence");
+        if (_quick) { Game.Hud.ShowEnd(g); await Shot("m12-end"); return; } // the rest takes long to draw
+        await Until(() => Game.Hud.CoverShown, 30000);
+        Check("the match ends with a result", g.Winner >= 0 && Game.Hud.CoverShown, $"winner {g.Winner} at {g.Time / 60:0.0} min");
+        Game.AutoPlay = false;
+        await Click("Play again");
+        Check("Play again starts a new match", Game.Playing && Game.Map!.Time < 5 && Game.Map != g);
+    }
+
     private async Task Look(float distance)
     {
         // Aim at whichever destroyer has most ships around it.
@@ -201,7 +343,7 @@ public partial class SelfTest : Node
             int near = Enumerable.Range(0, b.Count).Count(j => b[j].Active && (b[j].Pos - b[i].Pos).Length() < 400);
             if (near > most) { most = near; best = i; }
         }
-        Game.Cam.JumpTo(new Vector3(b[best].Pos.X, 0, b[best].Pos.Y), distance, true);
+        Game.Cam.JumpTo(Game.At(Game.Here, b[best]) * new Vector3(1, 0, 1), distance, true);
         await Frames(6);
     }
 }

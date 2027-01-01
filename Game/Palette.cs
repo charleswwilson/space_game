@@ -13,6 +13,7 @@ public static class Palette
     public static readonly Color Good = new("7ddc8c");
     public static readonly Color Warn = new("ffc857");
     public static readonly Color Shield = new("9fd8ff");
+    public static readonly Color Lane = new("7f9fd0");
     public static readonly Color Plasma = new("8dff8a");
     public static Color Team(int owner) => owner == 0 ? You : Enemy;
 }

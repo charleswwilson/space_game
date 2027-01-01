@@ -34,6 +34,8 @@ public partial class Sfx : Node
         Make("select", .05f, t => Sine(520, t) * .3f * MathF.Exp(-t * 40));
         Make("win", 1.4f, t => (Sine(440, t) + Sine(554, t) * MathF.Min(1, t * 3) + Sine(659, t) * MathF.Min(1, t * 1.5f)) * .2f * MathF.Exp(-t * 1.8f));
         Make("lose", 1.4f, t => (Sine(220, t) + Sine(262, t) + Sine(165, t)) * .2f * MathF.Exp(-t * 1.8f));
+        Make("alert", .7f, t => (Sine(t % .35f < .17f ? 740 : 590, t) * .4f) * MathF.Exp(-t % .35f * 4));
+        Make("good", .6f, t => (Sine(t < .15f ? 523 : 784, t)) * .3f * MathF.Exp(-t * 5));
         for (int i = 0; i < 20; i++) { var p = new AudioStreamPlayer(); AddChild(p); _players.Add(p); }
     }
 
@@ -58,18 +60,19 @@ public partial class Sfx : Node
         var p = _players[_next++ % _players.Count];
         p.Stream = _sounds[name];
         p.VolumeDb = db;
-        p.PitchScale = name is "order" or "select" or "win" or "lose" ? 1 : .9f + Random.Shared.NextSingle() * .2f;
+        p.PitchScale = name is "order" or "select" or "win" or "lose" or "alert" or "good" ? 1 : .9f + Random.Shared.NextSingle() * .2f;
         p.Play();
     }
 
-    public void On(in BattleEvent e, Battle b, CameraRig cam)
+    public void On(in BattleEvent e, Battle b, CameraRig cam, Vector3 offset)
     {
         var type = b[e.Ship].Type;
-        float away = cam.Position.DistanceTo(FleetView.PositionOf(b[e.Ship], 1));
+        float away = cam.Position.DistanceTo(FleetView.PositionOf(b[e.Ship], 1) + offset);
+        if (away > 6500) return;
         float db = -Mathf.Clamp(away / 220, 0, 20);
         switch (e.Kind)
         {
-            case BattleEventKind.Fired:
+            case BattleEventKind.Fired or BattleEventKind.PlanetHit:
                 if (b[e.Ship].Stats.Gun == GunType.Laser) Play("laser", db - (type == ShipType.Destroyer ? 9 : 16), .08f);
                 else if (b[e.Ship].Stats.Gun == GunType.Plasma) Play("plasma", db - (type == ShipType.Destroyer ? 7 : 14), .09f);
                 else if (type == ShipType.Interceptor) Play("guns", db - 16, .07f);

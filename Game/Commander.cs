@@ -14,9 +14,11 @@ public partial class Commander : Node
 
     public Main Game = null!;
     public readonly HashSet<int> Selected = new();
+    /// <summary>Saved fleets, by the ships' lasting numbers, because places change when ships travel.</summary>
     public readonly List<int>[] Groups = Enumerable.Range(0, 10).Select(_ => new List<int>()).ToArray();
     public bool AimingAttack;
-    public int Hover = -1;
+    /// <summary>The ship under the mouse, and the planet it is at.</summary>
+    public int Hover = -1, HoverPlace;
     public Rect2? Box;
     public (Vector3 from, Vector3 to)? FacingDrag;
 
@@ -40,24 +42,51 @@ public partial class Commander : Node
     {
         if (!Game.Playing) { Hover = -1; return; }
         Selected.RemoveWhere(i => !B[i].Active);
-        Hover = Box == null ? Pick(GetViewport().GetMousePosition(), -1) : -1;
+        // With nothing selected, the player is in charge of whatever they look at.
+        if (Selected.Count == 0 && Box == null) Game.Here = Game.Nearest(Game.Cam.Focus);
+        (HoverPlace, Hover) = Box == null ? Pick(GetViewport().GetMousePosition(), -1) : (Game.Here, -1);
+    }
+
+    /// <summary>Changes the planet being commanded. A selection never spans two.</summary>
+    private void GoTo(int place, ref bool add)
+    {
+        if (place == Game.Here) return;
+        Game.Here = place;
+        Selected.Clear();
+        add = false;
     }
 
     /// <summary>The ship under a screen point, or -1. Owner -1 means either side.</summary>
-    public int Pick(Vector2 screen, int owner)
+    public (int place, int ship) Pick(Vector2 screen, int owner)
     {
-        int best = -1;
+        (int, int) best = (Game.Here, -1);
         float bestGap = 1;
+        if (Game.FarOut) return best;
+        foreach (var place in Game.Places)
+        {
+        var B = place.Battle;
         for (int i = 0; i < B.Count; i++)
         {
             if (!B[i].Active || owner >= 0 && B[i].Owner != owner) continue;
-            var p = FleetView.PositionOf(B[i], Game.Alpha);
+            var p = Game.At(place.Index, B[i]);
             if (Game.Cam.IsPositionBehind(p)) continue;
             float reach = MathF.Max(15, Game.PixelsPerUnit(p) * B[i].Stats.Radius * 1.1f);
             float gap = Game.Cam.UnprojectPosition(p).DistanceTo(screen) / reach;
-            if (gap < bestGap) { bestGap = gap; best = i; }
+            if (gap < bestGap) { bestGap = gap; best = (place.Index, i); }
+        }
         }
         return best;
+    }
+
+    /// <summary>The planet whose space a screen point falls in, or -1.</summary>
+    public int PickPlanet(Vector2 screen)
+    {
+        var g = Game.Cam.Ground(screen);
+        int near = Game.Nearest(g);
+        var centre = Game.Places[near].Offset;
+        bool inside = g.DistanceTo(centre) < Battle.SpaceRadius * 1.15f
+            || !Game.Cam.IsPositionBehind(centre) && Game.Cam.UnprojectPosition(centre).DistanceTo(screen) < 45;
+        return inside ? near : -1;
     }
 
     public override void _UnhandledInput(InputEvent e)
@@ -81,17 +110,20 @@ public partial class Commander : Node
                 if (AimingAttack)
                 {
                     AimingAttack = m.ShiftPressed;
-                    int enemy = Pick(m.Position, 1);
+                    if (Elsewhere(m.Position, m.ShiftPressed)) { AimingAttack = false; break; }
+                    int enemy = Pick(m.Position, 1).ship;
                     if (enemy >= 0) Attack(enemy, m.ShiftPressed);
                     else Order(new Command(Me, OrderKind.AttackMove, Mine(), Plane(m.Position), Queue: m.ShiftPressed), Palette.Enemy);
                     break;
                 }
+                if (m.DoubleClick && Game.FarOut) { if (PickPlanet(m.Position) is >= 0 and var p) Game.Visit(p); break; }
                 if (m.DoubleClick) { SelectType(Pick(m.Position, Me), m.ShiftPressed); break; }
                 _left = true; _leftFrom = m.Position;
                 break;
             case MouseButton.Left when _left:
                 _left = false;
                 if (Box is { } box) { SelectBox(box, m.ShiftPressed); Box = null; }
+                else if (Game.FarOut) SelectPlanet(PickPlanet(m.Position));
                 else SelectOne(Pick(m.Position, Me), m.ShiftPressed);
                 break;
             case MouseButton.Right when m.Pressed:
@@ -118,15 +150,36 @@ public partial class Commander : Node
     private void RightUp(InputEventMouseButton m)
     {
         if (Selected.Count == 0) return;
+        if (Elsewhere(FacingDrag == null ? m.Position : _rightFrom, m.ShiftPressed)) return;
         if (FacingDrag is { } f)
         {
+            f = (f.from - Game.Places[Game.Here].Offset, f.to - Game.Places[Game.Here].Offset);
             var d = f.to - f.from;
             Order(new Command(Me, OrderKind.Move, Mine(), new(f.from.X, f.from.Z), MathF.Atan2(d.Z, d.X), Queue: m.ShiftPressed), Palette.Good);
             return;
         }
-        int enemy = Pick(m.Position, 1);
+        int enemy = Pick(m.Position, 1).ship;
         if (enemy >= 0) Attack(enemy, m.ShiftPressed);
         else Order(new Command(Me, OrderKind.Move, Mine(), Plane(m.Position), Queue: m.ShiftPressed), Palette.Good);
+    }
+
+    /// <summary>A click outside this planet's space: sends the fleet along the lanes. False when the click was here.</summary>
+    private bool Elsewhere(Vector2 screen, bool queue)
+    {
+        if (Game.Map == null || Selected.Count == 0) return false;
+        int to = PickPlanet(screen);
+        if (to == Game.Here) return false;
+        if (to < 0) Game.Hud.Say("Ships can only travel along lanes. Right-click a planet to send them there.", Palette.Warn);
+        else Travel(to, queue);
+        return true;
+    }
+
+    public void Travel(int to, bool queue)
+    {
+        Game.Send(new GalaxyCommand(Me, GalaxyOrder.Travel, Game.Here, to, Mine(), Queue: queue));
+        Game.Sound.Play("order", -14);
+        Game.Marks.Ping(Game.Places[to].Offset, Palette.Good);
+        Game.Hud.Say($"Sending {(Selected.Count == 1 ? "1 ship or wing" : Selected.Count + " ships and wings")} to {Game.Map!.Planets[to].Name}. They jump together from the lane.", Palette.Text);
     }
 
     private void KeyDown(InputEventKey k)
@@ -135,7 +188,7 @@ public partial class Commander : Node
         if (key is >= Key.Key1 and <= Key.Key9)
         {
             int n = (int)(key - Key.Key0);
-            if (k.CtrlPressed) { Groups[n].Clear(); Groups[n].AddRange(Selected); Game.Sound.Play("select"); }
+            if (k.CtrlPressed) { Groups[n].Clear(); Groups[n].AddRange(Selected.Select(i => B[i].Uid)); Game.Sound.Play("select"); }
             else Recall(n, k.ShiftPressed);
             return;
         }
@@ -154,14 +207,14 @@ public partial class Commander : Node
     // ------------------------------------------------------------------ orders
 
     private int[] Mine() => Selected.OrderBy(i => i).ToArray();
-    private System.Numerics.Vector2 Plane(Vector2 screen) { var g = Game.Cam.Ground(screen); return new(g.X, g.Z); }
+    private System.Numerics.Vector2 Plane(Vector2 screen) { var g = Game.Cam.Ground(screen); g -= Game.Places[Game.Here].Offset; return new(g.X, g.Z); }
 
     private void Order(Command c, Color mark)
     {
         if (Selected.Count == 0) return;
         Game.Send(c);
         Game.Sound.Play("order", -14);
-        if (c.Kind is OrderKind.Move or OrderKind.AttackMove) Game.Marks.Ping(new Vector3(c.Point.X, 0, c.Point.Y), mark);
+        if (c.Kind is OrderKind.Move or OrderKind.AttackMove) Game.Marks.Ping(new Vector3(c.Point.X, 0, c.Point.Y) + Game.Places[Game.Here].Offset, mark);
     }
 
     public void Attack(int enemy, bool queue)
@@ -172,7 +225,14 @@ public partial class Commander : Node
 
     public void StartAttackMove() { if (Selected.Count > 0) AimingAttack = true; }
     public void Stop() => Order(new Command(Me, OrderKind.Stop, Mine()), Palette.Dim);
-    public void Retreat(bool queue = false) => Order(new Command(Me, OrderKind.Retreat, Mine(), Queue: queue), Palette.Warn);
+    public void Retreat(bool queue = false)
+    {
+        if (Selected.Count == 0) return;
+        if (Game.Map == null) { Order(new Command(Me, OrderKind.Retreat, Mine(), Queue: queue), Palette.Warn); return; }
+        int to = Game.Map.Refuge(Game.Here);
+        if (to >= 0) Travel(to, queue);
+        else Game.Hud.Say("You have no other planet to retreat to.", Palette.Warn);
+    }
 
     // --------------------------------------------------------------- selection
 
@@ -186,36 +246,73 @@ public partial class Commander : Node
 
     public void SelectAllOf(ShipType type, bool add) => SelectWhere(i => B[i].Type == type, add);
 
-    public void SelectOne(int id, bool add)
+    /// <summary>Takes the warships at a planet, or its colony ships when there is nothing else.</summary>
+    public void SelectPlanet(int place)
     {
+        bool add = false;
+        if (place >= 0) GoTo(place, ref add);
+        bool armed = false;
+        for (int i = 0; i < B.Count; i++) armed |= B[i].Active && B[i].Owner == Me && B[i].Stats.Armed;
+        SelectWhere(i => place >= 0 && B[i].Stats.Armed == armed, false);
+    }
+
+    public void SelectOne((int place, int ship) at, bool add)
+    {
+        if (at.ship >= 0) GoTo(at.place, ref add);
+        int id = at.ship;
         if (add && id >= 0 && Selected.Contains(id)) { Selected.Remove(id); return; }
         if (id < 0 && add) return;
         SelectWhere(i => i == id, add);
     }
 
-    private void SelectBox(Rect2 box, bool add) => SelectWhere(i =>
+    private void SelectBox(Rect2 box, bool add)
     {
-        var p = FleetView.PositionOf(B[i], Game.Alpha);
-        return !Game.Cam.IsPositionBehind(p) && box.Grow(4).HasPoint(Game.Cam.UnprojectPosition(p));
-    }, add);
+        bool In(Place place, int i)
+        {
+            var p = Game.At(place.Index, place.Battle[i]);
+            return !Game.Cam.IsPositionBehind(p) && box.Grow(4).HasPoint(Game.Cam.UnprojectPosition(p));
+        }
+        // Where the box covers more than one planet, it takes the one with most of the player's ships.
+        int Inside(Place place) => Enumerable.Range(0, place.Battle.Count).Count(i => place.Battle[i].Active && place.Battle[i].Owner == Me && In(place, i));
+        var best = Game.Places.MaxBy(p => Inside(p) * 2 + (p.Index == Game.Here ? 1 : 0))!;
+        if (Inside(best) > 0) GoTo(best.Index, ref add);
+        SelectWhere(i => In(Game.Places[Game.Here], i), add);
+    }
 
-    private void SelectType(int id, bool add)
+    private void SelectType((int place, int ship) at, bool add)
     {
-        if (id < 0) return;
+        if (at.ship < 0) return;
+        GoTo(at.place, ref add);
+        int id = at.ship;
         var type = B[id].Type;
         var screen = GetViewport().GetVisibleRect();
         SelectWhere(i =>
         {
-            var p = FleetView.PositionOf(B[i], Game.Alpha);
+            var p = Game.At(Game.Here, B[i]);
             return B[i].Type == type && !Game.Cam.IsPositionBehind(p) && screen.HasPoint(Game.Cam.UnprojectPosition(p));
         }, add);
     }
 
+    /// <summary>How many of a saved fleet are left, including those on the way somewhere.</summary>
+    public int GroupSize(int n)
+    {
+        if (Groups[n].Count == 0) return 0;
+        int left = Game.Map?.Travelling.Sum(f => f.Ships.Count(s => Groups[n].Contains(s.Uid))) ?? 0;
+        foreach (var p in Game.Places)
+            foreach (ref readonly var s in p.Battle.All) if (s.Active && s.Owner == Me && Groups[n].Contains(s.Uid)) left++;
+        return left;
+    }
+
     public void Recall(int n, bool add = false)
     {
-        Groups[n].RemoveAll(i => !B[i].Active);
-        if (Groups[n].Count == 0) return;
-        SelectWhere(i => Groups[n].Contains(i), add);
+        if (GroupSize(n) == 0) return;
+        if (Game.Map != null)
+        {
+            int place = Game.Map.Where(Groups[n]);
+            if (place < 0) { Game.Hud.Say($"Fleet {n} is between planets.", Palette.Text); return; }
+            GoTo(place, ref add);
+        }
+        SelectWhere(i => Groups[n].Contains(B[i].Uid), add);
         double now = Time.GetTicksMsec() / 1000.0;
         if (_lastGroup == n && now - _groupTime < .4) FocusSelection();
         _lastGroup = n; _groupTime = now;
@@ -225,7 +322,7 @@ public partial class Commander : Node
     {
         if (Selected.Count == 0) return;
         var mid = Vector3.Zero;
-        foreach (int i in Selected) mid += FleetView.PositionOf(B[i], 1);
+        foreach (int i in Selected) mid += Game.At(Game.Here, B[i]);
         mid /= Selected.Count;
         Game.Cam.JumpTo(new Vector3(mid.X, 0, mid.Z), MathF.Min(Game.Cam.Distance, 1100));
     }
