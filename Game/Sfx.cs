@@ -25,6 +25,8 @@ public partial class Sfx : Node
         Make("flak", .16f, t => Noise(.75f) * 2.6f * MathF.Exp(-t * 32));
         Make("cannon", .5f, t => (Sine(190 * MathF.Exp(-t * 7), t) * .8f + Noise(.7f) * 1.2f * MathF.Exp(-t * 20)) * MathF.Exp(-t * 9));
         Make("torpedo", .5f, t => (Noise(.85f) * 2 + Sine(320 + 500 * t, t) * .25f) * MathF.Min(1, t * 20) * MathF.Exp(-t * 7));
+        Make("laser", .18f, t => Sine(1500 - 4200 * t, t) * .5f * MathF.Exp(-t * 16));
+        Make("plasma", .35f, t => (Sine(240 - 300 * t, t) * .6f + Noise(.8f) * .9f) * MathF.Exp(-t * 11));
         Make("small", .7f, t => Noise(.86f) * 4 * MathF.Exp(-t * 7));
         Make("big", 1.8f, t => (Noise(.95f) * 7 + Sine(52 * MathF.Exp(-t), t) * .6f) * MathF.Exp(-t * 2.6f));
         Make("jump", .9f, t => Sine(180 + 900 * t * t, t) * .5f * MathF.Min(1, t * 6) * MathF.Min(1, (.9f - t) * 8));
@@ -68,7 +70,9 @@ public partial class Sfx : Node
         switch (e.Kind)
         {
             case BattleEventKind.Fired:
-                if (type == ShipType.Interceptor) Play("guns", db - 16, .07f);
+                if (b[e.Ship].Stats.Gun == GunType.Laser) Play("laser", db - (type == ShipType.Destroyer ? 9 : 16), .08f);
+                else if (b[e.Ship].Stats.Gun == GunType.Plasma) Play("plasma", db - (type == ShipType.Destroyer ? 7 : 14), .09f);
+                else if (type == ShipType.Interceptor) Play("guns", db - 16, .07f);
                 else if (type == ShipType.Flak) Play("flak", db - 12, .08f);
                 else if (type == ShipType.Destroyer) Play("cannon", db - 7, .09f);
                 else Play("torpedo", db - 11, .12f);

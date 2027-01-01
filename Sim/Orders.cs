@@ -22,7 +22,7 @@ public struct Order
     public float SpeedLimit; // keeps a mixed group together while it travels
 }
 
-public enum BattleEventKind : byte { Fired, Hit, Destroyed, JumpStarted, Jumped }
+public enum BattleEventKind : byte { Fired, Hit, ShieldHit, Destroyed, JumpStarted, Jumped }
 
 /// <summary>Something that happened this tick, for pictures and sound only.</summary>
 public readonly record struct BattleEvent(

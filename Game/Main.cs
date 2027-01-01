@@ -23,6 +23,10 @@ public partial class Main : Node3D
     public float Speed => Speeds[_speed];
     public bool Playing => !Hud.CoverShown;
 
+    /// <summary>The player's upgrades, kept from one battle to the next.</summary>
+    public Loadout Fit = Loadout.Suggested();
+    public Loadout EnemyFit = null!;
+
     private int _speed = 2;
     private double _owed;
     private float _time, _endDelay;
@@ -42,23 +46,33 @@ public partial class Main : Node3D
         AddChild(under);
         under.AddChild(Marks = new Marks { Game = this });
         AddChild(Hud = new Hud { Game = this, Layer = 1 });
-        NewBattle(false);
+        NewBattle(true);
         var args = OS.GetCmdlineUserArgs();
         if (args.Contains("--selftest")) AddChild(new SelfTest { Game = this });
     }
 
-    public void NewBattle(bool begin)
+    /// <summary>Sets the fleets up again and opens the first screen or the upgrade screen.</summary>
+    public void NewBattle(bool first)
     {
-        Battle = Scenario.FirstBattle();
+        EnemyFit = Loadout.Random(new Random());
+        Deploy();
+        Cam.Locked = true;
+        if (first) Hud.ShowStart(); else Hud.ShowFit();
+    }
+
+    public void Begin() { Deploy(); Continue(); }
+
+    private void Deploy()
+    {
+        Battle = Scenario.FirstBattle(Fit.Copy(), EnemyFit);
         _enemy = new ComputerPlayer(1);
         _stand = new ComputerPlayer(0);
         _fleets.Bind(Battle);
         _effects.Clear();
         Commander.Reset();
         _owed = 0; _endDelay = 0; _speed = 2; Alpha = 0; Paused = false;
-        Cam.JumpTo(new Vector3(-1180, 0, 40), 1000, true);
+        Cam.JumpTo(new Vector3(-980, 0, 40), 1000, true);
         Cam.Yaw = 0; Cam.Pitch = Mathf.DegToRad(50);
-        if (begin) Continue(); else { Cam.Locked = true; Hud.ShowStart(); }
     }
 
     public void Continue() { Hud.HideCover(); Cam.Locked = false; }
@@ -87,7 +101,7 @@ public partial class Main : Node3D
             case Key.Escape:
                 if (Playing && Commander.AimingAttack) Commander.AimingAttack = false;
                 else if (Playing) OpenMenu();
-                else if (Battle.Winner < 0) Continue();
+                else if (Hud.MenuShown) Continue();
                 break;
             case Key.F11:
                 var w = GetWindow();

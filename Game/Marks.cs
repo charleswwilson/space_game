@@ -111,12 +111,20 @@ public partial class Marks : Control
             }
 
             float full = s.Hull / s.Stats.Hull;
-            if (chosen || hover || full < .995f)
+            bool shielded = s.Stats.Shield > 0;
+            if (chosen || hover || full < .995f || shielded && s.Shield < s.Stats.Shield * .995f)
             {
                 float w = Mathf.Clamp(size * 1.5f, 20, 70);
                 var o = new Vector2(p.X - w / 2, p.Y + MathF.Max(size * .9f, 12));
                 DrawRect(new Rect2(o - Vector2.One, new Vector2(w + 2, 5)), new Color(0, 0, 0, .65f));
                 DrawRect(new Rect2(o, new Vector2(w * full, 3)), mine ? (full > .5f ? Palette.Good : full > .25f ? Palette.Warn : Palette.Enemy) : team);
+            }
+            if (shielded && (chosen || hover || full < .995f || s.Shield < s.Stats.Shield * .995f))
+            {
+                float w = Mathf.Clamp(size * 1.5f, 20, 70);
+                var o = new Vector2(p.X - w / 2, p.Y + MathF.Max(size * .9f, 12) - 5);
+                DrawRect(new Rect2(o - Vector2.One, new Vector2(w + 2, 4)), new Color(0, 0, 0, .65f));
+                DrawRect(new Rect2(o, new Vector2(w * s.Shield / s.Stats.Shield, 2)), Palette.Shield);
             }
             if (s.JumpCharge > 0) Circle(at, s.Stats.Radius * 1.6f, Palette.Warn, 3, s.JumpCharge / Battle.JumpSeconds);
         }

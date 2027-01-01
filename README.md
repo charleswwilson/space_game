@@ -12,6 +12,7 @@ fleet battle around one planet, against a computer opponent.
 
 - `Sim/`: the rules. Plain C# that knows nothing about Godot. It moves in fixed steps of 1/20 second and changes only through commands, so it can later run on a server for online play.
   - `ShipStats.cs`: every number that balances the ships.
+  - `Loadout.cs`: the upgrades (guns, armor, shields) and their numbers.
   - `ComputerPlayer.cs`: the opponent. It sends the same commands as the player.
 - `Game/`: camera, controls, drawing, sound and menus. It reads the battle and sends commands.
 - `Tests/`: checks for the rules.

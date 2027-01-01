@@ -17,6 +17,8 @@ public partial class Effects : Node3D
     private MultiMesh _sprites = null!, _bolts = null!;
     private readonly Random _r = new();
     private float _trailClock;
+    private readonly System.Collections.Generic.List<(int from, int to, float life)> _beams = new();
+    private const float BeamLife = .16f;
 
     public override void _Ready()
     {
@@ -32,7 +34,7 @@ public partial class Effects : Node3D
         return m;
     }
 
-    public void Clear() => _count = 0;
+    public void Clear() { _count = 0; _beams.Clear(); }
 
     private float Rand(float a, float b) => a + (b - a) * _r.NextSingle();
     private Vector3 RandDir() => new Vector3(Rand(-1, 1), Rand(-1, 1), Rand(-1, 1)).Normalized();
@@ -51,10 +53,16 @@ public partial class Effects : Node3D
         {
             case BattleEventKind.Fired:
                 var f = new Vector3(ship.Forward.X, 0, ship.Forward.Y);
+                if (ship.Stats.Gun == GunType.Laser) _beams.Add((e.Ship, e.Other, BeamLife));
                 if (ship.Type == ShipType.Destroyer) Emit(at + f * 40 + Vector3.Up * 6, f * 20, new Color(1, .8f, .5f), .18f, 34);
+                break;
+            case BattleEventKind.ShieldHit:
+                // A soft bubble around the ship, brightest when the shield is full.
+                Emit(at, Vector3.Zero, new Color(Palette.Shield, .18f + .3f * ship.Shield / ship.Stats.Shield), .25f, ship.Stats.Radius * 3.4f);
                 break;
             case BattleEventKind.Hit:
                 var weapon = b[e.Other].Type;
+                if (b[e.Other].Stats.Gun == GunType.Plasma) Emit(at, Vector3.Zero, new Color(Palette.Plasma, .6f), .3f, ship.Stats.Radius, 40);
                 var spot = at + RandDir() * ship.Stats.Radius * .45f;
                 if (weapon == ShipType.Flak)
                     for (int i = 0; i < 4; i++) Emit(at + RandDir() * Rand(8, 34), Vector3.Zero, new Color(1, .75f, .4f), Rand(.15f, .35f), Rand(10, 18), 20);
@@ -107,8 +115,25 @@ public partial class Effects : Node3D
         }
 
         int n = 0;
+        for (int i = _beams.Count - 1; i >= 0; i--)
+        {
+            var (shooter, hit, life) = _beams[i];
+            if (n < MaxBolts)
+            {
+                var a = FleetView.PositionOf(in b[shooter], alpha) + Vector3.Up * 4;
+                var z = FleetView.PositionOf(in b[hit], alpha);
+                float thick = b[shooter].Type switch { ShipType.Destroyer => 1.5f, ShipType.Interceptor => .6f, _ => 1f };
+                float length = a.DistanceTo(z);
+                if (length > 1)
+                    Write(_boltBuffer, n++, Basis.LookingAt((z - a) / length, Vector3.Up).ScaledLocal(new(thick, thick, length)), (a + z) / 2,
+                        new Color(Palette.Team(b[shooter].Owner).Lerp(Colors.White, .25f), life / BeamLife));
+            }
+            life -= delta;
+            if (life <= 0) _beams.RemoveAt(i); else _beams[i] = (shooter, hit, life);
+        }
         foreach (var s in b.Shots)
         {
+            if (b[s.From].Stats.Gun == GunType.Laser) continue; // drawn as a beam
             if (n + 2 > MaxBolts) break;
             ref readonly var target = ref b[s.Target];
             float t = Mathf.Clamp((s.Time + alpha * Battle.Dt) / s.Duration, 0, 1);
@@ -120,6 +145,14 @@ public partial class Effects : Node3D
             var at = from.Lerp(to, t);
             var side = look.X * 2.2f;
             var team = Palette.Team(b[s.From].Owner).Lerp(Colors.White, .35f);
+            if (b[s.From].Stats.Gun == GunType.Plasma)
+            {
+                float w = s.Weapon switch { ShipType.Destroyer => 5, ShipType.Interceptor => 1.6f, _ => 3 };
+                var green = Palette.Plasma.Lerp(Palette.Team(b[s.From].Owner), .35f);
+                Write(_boltBuffer, n++, look.ScaledLocal(new(w, w, w * 2.2f)), at, green);
+                if (delta > 0) Emit(at, Vector3.Zero, new Color(green, .4f), .2f, w * 3);
+                continue;
+            }
             switch (s.Weapon)
             {
                 case ShipType.Destroyer:

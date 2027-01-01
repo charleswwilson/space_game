@@ -12,11 +12,13 @@ public static class Scenario
         (ShipType.Destroyer, 6), (ShipType.Flak, 6), (ShipType.Bomber, 6), (ShipType.Interceptor, 8),
     };
 
-    public static Battle FirstBattle() => Create(StandardFleet, StandardFleet, 1350);
+    public static Battle FirstBattle(Loadout? left = null, Loadout? right = null) =>
+        Create(StandardFleet, StandardFleet, 1150, left, right);
 
-    public static Battle Create((ShipType type, int count)[] left, (ShipType type, int count)[] right, float distance)
+    public static Battle Create((ShipType type, int count)[] left, (ShipType type, int count)[] right, float distance,
+        Loadout? leftFit = null, Loadout? rightFit = null)
     {
-        var b = new Battle();
+        var b = new Battle(leftFit, rightFit);
         Place(b, 0, left, new Vector2(-distance, 0), 0);
         Place(b, 1, right, new Vector2(distance, 0), MathF.PI);
         return b;

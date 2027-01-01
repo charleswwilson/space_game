@@ -91,6 +91,68 @@ foreach (var (win, lose) in new[] {
     Check("destroyers take 50% more from behind", MathF.Abs(Damage(0) / Damage(MathF.PI) - 1.5f) < 0.01f);
 }
 
+// --- upgrades
+{
+    float Loss(Loadout gun, Loadout target, bool shield)
+    {
+        var b = new Battle(gun, target);
+        b.Add(0, ShipType.Flak, new(-200, 1000), 0);
+        int t = b.Add(1, ShipType.Flak, new(0, 1000), MathF.PI);
+        while (b[t].Hull == b[t].Stats.Hull && b[t].Shield == b[t].Stats.Shield) b.Step();
+        return shield ? b[t].Stats.Shield - b[t].Shield : b[t].Stats.Hull - b[t].Hull;
+    }
+    Loadout Gun(GunType g) { var l = new Loadout(); foreach (var t in Enum.GetValues<ShipType>()) l.Set(t, g); return l; }
+    Loadout Def(DefenceType d) { var l = new Loadout(); foreach (var t in Enum.GetValues<ShipType>()) l.Set(t, d); return l; }
+    var none = new Loadout();
+    float plain = Loss(none, none, false);
+    bool Near(float a, float b) => MathF.Abs(a - b) < 0.01f;
+    Check("armor cuts damage by a quarter", Near(Loss(none, Def(DefenceType.Armor), false) / plain, 0.75f));
+    Check("plasma beats armor, lasers do not", Near(Loss(Gun(GunType.Plasma), Def(DefenceType.Armor), false) / plain, 0.75f * 1.15f * 1.4f) && Near(Loss(Gun(GunType.Laser), Def(DefenceType.Armor), false) / plain, 0.75f * 0.8f));
+    Check("lasers beat shields, plasma does not", Near(Loss(Gun(GunType.Laser), Def(DefenceType.Shields), true) / plain, 1.5f) && Near(Loss(Gun(GunType.Plasma), Def(DefenceType.Shields), true) / plain, 1.15f * 0.8f));
+
+    var l5 = Loadout.Random(new Random(3));
+    bool over = Enum.GetValues<ShipType>().Any(t => l5.Gun(t) == GunType.Cannon && l5.Set(t, GunType.Laser));
+    Check("a side cannot spend more than its points", l5.Spent == Loadout.Points && !over && Loadout.Suggested().Spent == Loadout.Points);
+
+    var r = new Battle(null, Def(DefenceType.Shields));
+    r.Add(0, ShipType.Flak, new(-200, 1000), 0);
+    int hurt = r.Add(1, ShipType.Flak, new(0, 1000), MathF.PI);
+    r.Submit(new(0, OrderKind.Move, new[] { 0 }, new(-1800, 300)));
+    r.Submit(new(1, OrderKind.Move, new[] { 1 }, new(1700, 300)));
+    float lowest = 9999;
+    for (int i = 0; i < 20 * 45; i++) { r.Step(); lowest = MathF.Min(lowest, r[hurt].Shield); }
+    Check("shields recharge away from the fight", lowest < r[hurt].Stats.Shield - 10 && r[hurt].Shield == r[hurt].Stats.Shield, $"fell to {lowest:0} of {r[hurt].Stats.Shield:0}");
+
+    // Whole fleets, both led by the computer, averaged over both sides of the map and several start times.
+    float Edge(Loadout a, Loadout b)
+    {
+        float sum = 0; int n = 0;
+        foreach (float wait in new[] { 2f, 4f, 6f, 8f, 10f })
+            for (int flip = 0; flip < 2; flip++)
+            {
+                var f = flip == 0 ? Scenario.FirstBattle(a, b) : Scenario.FirstBattle(b, a);
+                Run(f, 400, new ComputerPlayer(0, wait), new ComputerPlayer(1, 12 - wait));
+                sum += f.Strength(flip) - f.Strength(1 - flip); n++;
+            }
+        return sum / n;
+    }
+    var jobs = new (string, Loadout, Loadout, bool)[]
+    {
+        ("lasers beat standard guns", Gun(GunType.Laser), none, true), ("plasma beats standard guns", Gun(GunType.Plasma), none, true),
+        ("armor beats plain hulls", Def(DefenceType.Armor), none, true), ("shields beat plain hulls", Def(DefenceType.Shields), none, true),
+        ("lasers against shields", Gun(GunType.Laser), Def(DefenceType.Shields), false), ("plasma against shields", Gun(GunType.Plasma), Def(DefenceType.Shields), false),
+        ("lasers against armor", Gun(GunType.Laser), Def(DefenceType.Armor), false), ("plasma against armor", Gun(GunType.Plasma), Def(DefenceType.Armor), false),
+        ("lasers against plasma", Gun(GunType.Laser), Gun(GunType.Plasma), false), ("armor against shields", Def(DefenceType.Armor), Def(DefenceType.Shields), false),
+        ("the suggested fit against a random one", Loadout.Suggested(), Loadout.Random(new Random(1)), false),
+    };
+    var edges = new float[jobs.Length];
+    Parallel.For(0, jobs.Length, i => edges[i] = Edge(jobs[i].Item2, jobs[i].Item3));
+    for (int i = 0; i < jobs.Length; i++)
+        if (jobs[i].Item4) Check("fleet: " + jobs[i].Item1, edges[i] > 3, $"ahead by {edges[i]:0} of 100");
+        else Console.WriteLine($"     fleet: {jobs[i].Item1}  [{edges[i]:+0;-0} of 100]");
+    Check("fleet: each gun does best against its own target", edges[4] > edges[5] && edges[7] > edges[6]);
+}
+
 // --- whole battles
 {
     var sent = new List<(int tick, Command c)>();

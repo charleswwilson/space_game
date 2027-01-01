@@ -14,7 +14,10 @@ public struct Ship
     public Vector2 Pos, PrevPos;
     public float Heading, PrevHeading;
     public float Speed;
+    public ShipStats Stats;     // with this side's upgrades
     public float Hull;
+    public float Shield;
+    public float SinceHit;      // seconds
     public float Cooldown;
     public float JumpCharge;    // seconds spent charging at the lane
     public Vector2 Anchor;      // where an idle ship belongs
@@ -25,7 +28,6 @@ public struct Ship
     public float BreakSide;
 
     public readonly bool Active => Status == ShipStatus.Fighting;
-    public readonly ShipStats Stats => Ships.Of(Type);
     public readonly Vector2 Forward => Battle.Direction(Heading);
 }
 
@@ -70,8 +72,15 @@ public sealed class Battle
     public List<BattleEvent> Events { get; } = new();
     public ReadOnlySpan<Ship> All => _ships.AsSpan(0, Count);
 
-    public Battle()
+    private readonly ShipStats[,] _stats = new ShipStats[2, Ships.TypeCount];
+
+    public Battle(Loadout? left = null, Loadout? right = null)
     {
+        for (int t = 0; t < Ships.TypeCount; t++)
+        {
+            _stats[0, t] = (left ?? new Loadout()).Apply((ShipType)t);
+            _stats[1, t] = (right ?? new Loadout()).Apply((ShipType)t);
+        }
         _orders = new List<Order>[1024];
     }
 
@@ -83,10 +92,11 @@ public sealed class Battle
     {
         if (Count == _orders.Length) throw new InvalidOperationException("Too many ships");
         if (Count == _ships.Length) Array.Resize(ref _ships, _ships.Length * 2);
+        var stats = _stats[owner, (int)type];
         _ships[Count] = new Ship
         {
             Owner = owner, Type = type, Pos = pos, PrevPos = pos, Heading = heading, PrevHeading = heading,
-            Hull = Ships.Of(type).Hull, Anchor = pos, AnchorFacing = heading, Chasing = -1, Aim = -1,
+            Stats = stats, Hull = stats.Hull, Shield = stats.Shield, SinceHit = 1000, Anchor = pos, AnchorFacing = heading, Chasing = -1, Aim = -1,
             BreakSide = Count % 2 == 0 ? 1 : -1,
             Cooldown = Count % 7 * 0.1f, // so a fleet does not fire as one
         };
@@ -118,7 +128,14 @@ public sealed class Battle
             s.PrevHeading = s.Heading;
         }
         for (int i = 0; i < Count; i++)
-            if (_ships[i].Active) Think(i);
+        {
+            ref var s = ref _ships[i];
+            if (!s.Active) continue;
+            s.SinceHit += Dt;
+            if (s.Shield < s.Stats.Shield && s.SinceHit >= Loadout.ShieldDelay)
+                s.Shield = MathF.Min(s.Stats.Shield, s.Shield + s.Stats.Shield * Loadout.ShieldRecharge * Dt);
+            Think(i);
+        }
         Separate();
         for (int i = 0; i < Count; i++)
             if (_ships[i].Active) Fire(i);
@@ -522,12 +539,26 @@ public sealed class Battle
     private void Hit(Shot shot)
     {
         ref var e = ref _ships[shot.Target];
-        float damage = shot.Damage * Ships.Of(shot.Weapon).Against(e.Stats.Class);
+        var gun = _ships[shot.From].Stats;
+        float damage = shot.Damage * gun.Against(e.Stats.Class);
         if (e.Type == ShipType.Destroyer)
         {
             var from = shot.Start - e.Pos;
             if (MathF.Abs(AngleBetween(e.Heading, MathF.Atan2(from.Y, from.X))) > MathF.PI * 2 / 3) damage *= Ships.RearDamage;
         }
+        e.SinceHit = 0;
+        if (e.Shield > 0)
+        {
+            // The shield takes what it can; the rest goes through to the hull.
+            float vs = gun.Gun switch { GunType.Laser => Loadout.LaserVsShield, GunType.Plasma => Loadout.PlasmaVsShield, _ => 1 };
+            float taken = MathF.Min(e.Shield, damage * vs);
+            e.Shield -= taken;
+            damage -= taken / vs;
+            Events.Add(new(BattleEventKind.ShieldHit, shot.Target, shot.From, shot.Start, e.Pos, taken));
+            if (damage <= 0.001f) return;
+        }
+        if (e.Stats.Defence == DefenceType.Armor)
+            damage *= Loadout.ArmorTakes * gun.Gun switch { GunType.Laser => Loadout.LaserVsArmor, GunType.Plasma => Loadout.PlasmaVsArmor, _ => 1 };
         e.Hull -= damage;
         Events.Add(new(BattleEventKind.Hit, shot.Target, shot.From, shot.Start, e.Pos, damage));
         if (e.Hull > 0) return;
@@ -576,7 +607,7 @@ public sealed class Battle
         {
             ref var s = ref _ships[i];
             Mix(BitConverter.SingleToInt32Bits(s.Pos.X)); Mix(BitConverter.SingleToInt32Bits(s.Pos.Y));
-            Mix(BitConverter.SingleToInt32Bits(s.Heading)); Mix(BitConverter.SingleToInt32Bits(s.Hull));
+            Mix(BitConverter.SingleToInt32Bits(s.Heading)); Mix(BitConverter.SingleToInt32Bits(s.Hull)); Mix(BitConverter.SingleToInt32Bits(s.Shield));
             Mix((int)s.Status);
         }
         return h;

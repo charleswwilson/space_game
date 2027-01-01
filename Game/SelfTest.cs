@@ -82,10 +82,25 @@ public partial class SelfTest : Node
         await Shot("1-start");
         int before = Game.Battle.Tick;
         await Frames(10);
-        Check("nothing moves before Begin", Game.Battle.Tick == before);
-        var go = Find("Begin").GetGlobalRect().GetCenter();
+        Check("nothing moves before the battle", Game.Battle.Tick == before);
+        var next = Find("Choose upgrades").GetGlobalRect().GetCenter();
+        await Mouse(next, next, MouseButton.Left);
+        // The first "Armor" button belongs to the first row, destroyers; "Laser" likewise.
+        Game.Fit.Set(ShipType.Bomber, DefenceType.Plain);
+        Game.Hud.ShowFit();
+        await Frames();
+        var laser = Find("Laser").GetGlobalRect().GetCenter();
+        await Mouse(laser, laser, MouseButton.Left);
+        Check("clicking an upgrade fits it", Game.Fit.Gun(ShipType.Destroyer) == GunType.Laser && Game.Fit.Spent == 4);
+        await Shot("1b-upgrades");
+        Game.Fit = Loadout.Suggested();
+        Game.EnemyFit = new Loadout();
+        Game.EnemyFit.Set(ShipType.Destroyer, GunType.Laser); Game.EnemyFit.Set(ShipType.Flak, GunType.Plasma); Game.EnemyFit.Set(ShipType.Destroyer, DefenceType.Shields);
+        Game.Hud.ShowFit();
+        await Frames();
+        var go = Find("Begin battle").GetGlobalRect().GetCenter();
         await Mouse(go, go, MouseButton.Left);
-        Check("Begin starts the battle", Game.Playing);
+        Check("Begin starts the battle with the upgrades", Game.Playing && Game.Battle[0].Stats.Defence == DefenceType.Armor && Game.Battle[0].Stats.Gun == GunType.Plasma);
         await Key_(Key.Space);
         Check("Space pauses", Game.Paused);
 
@@ -167,7 +182,12 @@ public partial class SelfTest : Node
         await Shot("8-end");
         var again = Find("Fight again").GetGlobalRect().GetCenter();
         await Mouse(again, again, MouseButton.Left);
-        Check("Fight again starts a new battle", Game.Playing && Game.Battle.Winner < 0 && Game.Battle.Time < 5);
+        Check("Fight again returns to the upgrades", !Game.Playing && Game.Battle.Winner < 0 && Game.EnemyFit.Spent == Loadout.Points);
+        await Key_(Key.Escape);
+        Check("Esc does not skip the upgrade screen", !Game.Playing);
+        go = Find("Begin battle").GetGlobalRect().GetCenter();
+        await Mouse(go, go, MouseButton.Left);
+        Check("and a new battle begins", Game.Playing && Game.Battle.Time < 5);
     }
 
     private async Task Look(float distance)
